@@ -8,7 +8,8 @@
   "scripts": {
     "start": "electron .",
     "build:app": "scripts/build-app.sh",
-    "icon": "build/make-icon.sh"
+    "icon": "build/make-icon.sh",
+    "test": "node --test test/"
   },
   "dependencies": {
     "@starside-io/nightside-cli": "1.0.0"

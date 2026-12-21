@@ -10,46 +10,77 @@ only its path is passed to the command line.
 ```sh
 npm install
 npm start
+npm test
 ```
 
-**Check for messages** fetches and opens every new message. **What is waiting** lists
-what the drop holds without fetching anything (`nightside inbox --list`).
+On first launch the app shows a welcome screen and a setup wizard: name the inbox, paste
+the drop address, choose the key file, and the app checks that the drop answers and that
+the key owns it before saving anything. More inboxes can be added the same way, from the
+sidebar or Settings.
+
+**Check for messages** fetches and opens every new message of the selected inbox, or of
+every inbox one after another. **What is waiting** lists what one drop holds without
+fetching anything (`nightside inbox --list`).
+
+Messages can be starred, marked done and archived (S, D and E), selected in bulk with
+Cmd-click and Shift-click, and searched offline (Cmd+F). Archiving and the other states
+never change the drop.
+
+Attached files are typed from their bytes, not their names. Programs, scripts, archives
+and files whose name does not match their contents are flagged and never opened by the
+app; images and PDFs open in Preview, plain text inside the app. Every stored file gets
+the macOS quarantine flag and a SHA-256 shown in the app.
 
 ## Settings
 
 Stored in `~/.nightside/client/config.json`, next to the key files the command line makes
-(set `NIGHTSIDE_CLIENT_CONFIG` to use another file). Nothing about your drop is built into
-the app: on first launch it opens the settings page. The file looks like this:
+(set `NIGHTSIDE_CLIENT_CONFIG` to use another file). Nothing about any drop is built into
+the app, and the file never holds a secret. Version 2 looks like this:
 
 ```json
 {
-  "source": "drop",
-  "dropUrl": "https://example.com/nightside/v1",
-  "folder": "",
-  "keyFile": "/Users/you/.nightside/my-drop/key.cbor",
-  "afterRead": "keep",
-  "ackFailed": false,
-  "doh": "",
-  "torProxy": "",
-  "via": "auto",
-  "checkOnLaunch": true,
-  "autoCheckMinutes": 0
+  "version": 2,
+  "app": {
+    "storage": "disk",
+    "lock": { "touchId": false, "idleMinutes": 0 },
+    "tor": { "proxy": "", "always": false },
+    "doh": ""
+  },
+  "inboxes": [
+    {
+      "id": "k3v9q2",
+      "name": "Tip line",
+      "source": "drop",
+      "dropUrl": "https://example.com/nightside/v1",
+      "folder": "",
+      "keyFile": "/Users/you/.nightside/my-drop/key.cbor",
+      "afterRead": "keep",
+      "ackFailed": false,
+      "via": "auto",
+      "checkOnLaunch": true,
+      "autoCheckMinutes": 0
+    }
+  ]
 }
 ```
 
-Every option of `nightside inbox` and `nightside reply`:
+A version 1 file (one drop, flat) is migrated on launch and kept as `config.v1.json`.
+
+Per inbox, every option of `nightside inbox` and `nightside reply`:
 
 - **Where messages come from**: a drop address (an https URL, a key address, a name
-  address or a descriptor file), or a folder
-  senders write into (`--folder`). Replies always go to the drop address.
+  address or a descriptor file), or a folder senders write into (`--folder`). Replies
+  always go to the drop address.
 - **Key file**: the owner key file made by `nightside init`. The app only passes its path
   to the command line and never reads it.
 - **After a message is stored on this Mac**: keep it on the drop until it expires
   (`--no-ack`, the default), or delete it from the drop. With delete, you can also delete
   messages that fail to open (`--ack-failed`).
-- **Network**: a DNS over HTTPS resolver for name addresses (`--doh`), a Tor proxy
-  (`--tor-proxy`), and the route (`--via onion` or `--via http`).
+- **Route**: `--via onion` or `--via http`.
 - **Checking**: check when the app opens, and every N minutes (0 for never, at least 5).
+
+For the whole app, under Network: a DNS over HTTPS server for name addresses (`--doh`) and
+a Tor proxy (`--tor-proxy`).
 
 A reply can carry attached files (`--file`), picked in a file dialog.
 
@@ -64,16 +95,20 @@ for anyone who later gets the key file.
 
 `~/Library/Application Support/Nightside Client/`
 
-- `inbox/<envelope-id>/`: one folder per message, kept permanently
+- `inbox/<inbox-id>/info.json`: the inbox's name, so messages of a removed inbox keep it
+- `inbox/<inbox-id>/<envelope-id>/`: one folder per message, kept permanently
   - `part-1`: the message body; `part-2` and up: attached files, as the command line wrote them
   - `files/`: copies of the attached files under the sender's file names
   - `reply-to`: what a reply needs (public data, no key)
   - `manifest.txt`: the manifest the command line printed
-  - `meta.json`: received time, sender details, attachment names
+  - `meta.json`: received time, sender details, attachment details and hashes, and the
+    read, starred, done and archived states
   - `reply.json`: your reply, once sent (a message takes one reply only)
-- `staging/`: where `nightside inbox` writes; complete messages are moved to `inbox/`
-  after each run, leaving a `stored` marker so the command line does not fetch them
-  again, and an interrupted download stays here to be resumed
+- `staging/<inbox-id>/`: where `nightside inbox` writes; complete messages are moved to
+  `inbox/` after each run, leaving a `stored` marker so the command line does not fetch
+  them again, and an interrupted download stays here to be resumed
+
+The search index lives in memory only.
 
 ## Testing against a local drop
 

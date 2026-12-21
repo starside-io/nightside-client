@@ -24,7 +24,8 @@ APP="Nightside.app"
   --ignore='^/scripts($|/)' \
   --ignore='^/\.githooks($|/)' \
   --ignore='^/build/(icon\.svg|make-icon\.sh)$' \
-  --ignore='^/README\.md$'
+  --ignore='^/README\.md$' \
+  --ignore='^/(test|docs)($|/)'
 
 mkdir -p "$DEST"
 rm -rf "$DEST/$APP.new"

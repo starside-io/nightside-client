@@ -11,8 +11,8 @@ Each file tile shows:
 - The sender's file name, the real type the app detected, and the size.
 - A warning line for risky types: "This is a program. Only open it if you expected it."
 - The SHA-256, shortened, with a copy button for the full value.
-- Buttons by type: images, PDFs and plain text open in the app's own viewer; everything else
-  gets Show in Finder only. Risky types never get an Open button.
+- Buttons by type: images and plain text open in the app's own viewer, images and PDFs in
+  Preview; everything else gets Show in Finder only. Risky types never get an Open button.
 
 ## Behaviour
 
@@ -28,8 +28,8 @@ Each file tile shows:
 
 ## Decisions
 
-1. Text and PDF preview inside the app is included here only as read-only rendering with
-   scripts off; the fuller viewer was not picked.
+1. Plain text previews inside the app. PDFs and images open in Preview, which runs no
+   scripts, rather than in an in-app viewer (that needs Chromium's PDF plugin).
 2. The app never unpacks archives.
 
 ## Done when
