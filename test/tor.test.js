@@ -2,6 +2,9 @@
 
 // Spec 09, one-click Tor. Run with: npm test
 
+// Settings go to a temporary file, never the real one.
+process.env.NIGHTSIDE_CLIENT_CONFIG = require("node:path").join(require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "ns-tor-")), "config.json");
+
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");

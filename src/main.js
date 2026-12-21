@@ -825,6 +825,7 @@ function registerIpc() {
 
   ipcMain.handle("tor:state", () => torState());
   ipcMain.handle("tor:set", (_e, on) => setTor(Boolean(on)));
+  ipcMain.handle("app:openTorDownload", () => shell.openExternal("https://www.torproject.org/download/"));
   ipcMain.handle("tor:check", open((_e, inboxId) => testTor(inboxId ? String(inboxId) : null), null));
 
   // ---------- address lookup (spec 10) ----------

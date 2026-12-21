@@ -11,7 +11,10 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 function configFile() {
-  return process.env.NIGHTSIDE_CLIENT_CONFIG || path.join(os.homedir(), ".nightside", "client", "config.json");
+  if (process.env.NIGHTSIDE_CLIENT_CONFIG) return process.env.NIGHTSIDE_CLIENT_CONFIG;
+  // A test run must never read or write the person's real settings.
+  if (process.env.NODE_TEST_CONTEXT) throw new Error("tests must set NIGHTSIDE_CLIENT_CONFIG");
+  return path.join(os.homedir(), ".nightside", "client", "config.json");
 }
 
 const APP_DEFAULTS = {
