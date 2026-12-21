@@ -137,20 +137,20 @@ test("vault: create, lock, unlock, wrong passphrase fails closed", async () => {
   const v = createVault(file, params);
   await assert.rejects(v.create("short"), /at least/);
   await v.create("correct horse battery");
-  v.set("receipt:x", ["one", "two"]);
+  v.set("receipt:x", ["harbourwitness", "two"]);
   v.lock();
   assert.throws(() => v.get("receipt:x"), /locked/);
   const raw = fs.readFileSync(file, "utf8");
-  assert.ok(!raw.includes("one"));
+  assert.ok(!raw.includes("harbourwitness"));
   await assert.rejects(v.unlock("wrong passphrase!"), /Wrong passphrase/);
   assert.equal(v.isUnlocked(), false);
   await v.unlock("correct horse battery");
-  assert.deepEqual(v.get("receipt:x"), ["one", "two"]);
+  assert.deepEqual(v.get("receipt:x"), ["harbourwitness", "two"]);
   await v.changePassphrase("correct horse battery", "another long passphrase");
   v.lock();
   await assert.rejects(v.unlock("correct horse battery"), /Wrong passphrase/);
   await v.unlock("another long passphrase");
-  assert.deepEqual(v.get("receipt:x"), ["one", "two"]);
+  assert.deepEqual(v.get("receipt:x"), ["harbourwitness", "two"]);
 });
 
 // ---------- privacy core (specs 05 to 08) ----------
