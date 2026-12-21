@@ -51,6 +51,32 @@ A thin band under the top bar says "No trace: nothing from this session is kept"
    If the RAM disk cannot be made, the mode refuses to check rather than falling back to disk.
 3. After reading is locked to Keep in this mode. A "Read once, then delete from the drop"
    option can come with 08 once the CLI can acknowledge single messages.
+4. Switching to or from no-trace mode restarts the app, because the kind of session (on disk or
+   in memory) is fixed when the window is made. Choosing No trace on the welcome screen restarts
+   the app and opens the inbox setup.
+5. One button (owner decision): the top bar keeps only "Check for messages". With no-trace mode
+   on, Check fetches the messages and shows them from memory only, leaving them on the drop; with
+   it off, Check fetches and stores them, sealed when the encrypted store (05) is on. There is no
+   second button for either.
+6. Locking ends a no-trace session: the messages in memory and the RAM disk go, and unlocking
+   starts a fresh session that fetches again.
+7. Option is read at launch from AppKit (`NSEvent.modifierFlags`, through `osascript`), so no
+   native module is needed. If a passphrase guards the app, the lock screen still comes first.
+8. The RAM disk is a fixed 512 MB in this version; growing it per drop limit is not built. A
+   check that runs out of room fails with an error and writes nothing elsewhere.
+9. The mount point is a folder inside a random 0700 folder in the user's temporary folder: the
+   volume is mounted with ownership ignored, so the parent folder is what keeps other accounts
+   out. Spotlight is kept off the volume. The disk is detached asynchronously, because macOS asks
+   the app to approve the unmount.
+10. The window's session is in memory; Chromium still keeps its own small files for the default
+    session in the app's data folder, none of which hold message data (checked in the test run).
+    The crash reporter is never started. Spell checking is off in this mode.
+11. In every mode the reply text goes to the command line on standard input (`--message -`); in
+    this mode the message's `reply-to` file is copied to the RAM disk for the call and removed after.
+12. Leaving no-trace mode goes back to the encrypted store if sealed messages remain on this Mac,
+    otherwise to plain storage.
+13. Burn (08) in this mode removes the message from the session. Since nothing is kept, it can
+    show again in a later session until the drop copy expires; the confirm sheet says so.
 
 ## Done when
 

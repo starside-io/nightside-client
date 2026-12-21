@@ -30,11 +30,37 @@
       </div>
     </header>
 
+    <div id="no-trace-band" class="no-trace-band" hidden role="note">No trace: nothing from this session is kept</div>
+
     <div id="error" class="error" hidden role="alert">
       <div><b id="error-title"></b> <span id="error-detail"></span></div>
       <details id="error-raw-box" hidden><summary>Technical details</summary><pre id="error-raw"></pre></details>
       <button id="error-close" type="button" class="link" aria-label="Dismiss">Dismiss</button>
     </div>
+
+    <!-- Lock screen (specs 05 and 06): covers everything, holds no message -->
+    <main id="view-lock" class="view lock" hidden>
+      <div class="lock-card">
+        <div class="orbit small" aria-hidden="true">
+          <span class="planet"></span><span class="ring"></span>
+          <span class="sat-path"><img src="satellite.svg" alt="" /></span>
+        </div>
+        <h2 id="lock-title">Nightside is locked</h2>
+        <p class="lead" id="lock-lead">Enter your passphrase to open your messages.</p>
+        <button id="lock-touchid" type="button" class="primary big" hidden>Unlock with Touch ID</button>
+        <button id="lock-use-pass" type="button" class="link" hidden>Use passphrase</button>
+        <form id="lock-form" class="lock-form" novalidate>
+          <label class="field-label" for="lock-pass">Passphrase</label>
+          <input id="lock-pass" type="password" autocomplete="off" spellcheck="false" />
+          <button id="lock-unlock" type="submit" class="primary">Unlock</button>
+        </form>
+        <p id="lock-error" class="error inline" role="alert" hidden></p>
+        <div id="lock-progress" class="progress" hidden>
+          <p id="lock-progress-text" class="hint"></p>
+          <div class="bar-track"><i id="lock-progress-bar"></i></div>
+        </div>
+      </div>
+    </main>
 
     <!-- Welcome: first launch, no inbox yet -->
     <main id="view-welcome" class="view welcome" hidden>
@@ -47,8 +73,16 @@
         <h2>Welcome to Nightside</h2>
         <p class="lead">
           People can send you sealed messages and files through your drop. Only your key can open them: not the website, not
-          the host, not us. This app collects them from your drop and keeps them on this Mac.
+          the host, not us. This app collects them from your drop for you to read.
         </p>
+        <fieldset class="keep-choice">
+          <legend>Keep messages on this Mac?</legend>
+          <div class="choice-cards">
+            <label class="choice-card"><input type="radio" name="welcome-keep" value="keep" checked /><span><b>Keep</b><small>Messages are stored on this Mac, so you can read them again any time.</small></span></label>
+            <label class="choice-card"><input type="radio" name="welcome-keep" value="notrace" /><span><b>No trace</b><small>Messages are read from memory and nothing is stored. They stay on the drop until it deletes them.</small></span></label>
+          </div>
+          <p class="hint">You can change this later in Settings, Privacy.</p>
+        </fieldset>
         <div class="welcome-actions">
           <button id="welcome-setup" class="primary big" type="button">Set up my inbox</button>
           <button id="welcome-nodrop" class="big" type="button">I don't have a drop yet</button>
@@ -185,6 +219,7 @@
               <span><b>Delete it from the drop once it is here</b><small>Leaves less behind on the server. This Mac then holds the only copy, so back it up.</small></span>
             </label>
           </div>
+          <p id="wiz-notrace-hint" class="hint" hidden>In no-trace mode every message is left on the drop, whatever is chosen here, and nothing is kept on this Mac.</p>
           <label class="check"><input id="wiz-launch" type="checkbox" checked /> Check for new messages when the app opens</label>
           <label class="field-label" for="wiz-every">Also check while the app is open</label>
           <select id="wiz-every" class="narrow-select">
@@ -240,6 +275,7 @@
       </aside>
 
       <section id="detail" class="detail">
+        <img id="burn-sat" class="burn-sat" src="satellite.svg" alt="" hidden />
         <div id="placeholder" class="placeholder">
           <div class="orbit" aria-hidden="true">
             <span class="star s1"></span><span class="star s2"></span><span class="star s3"></span><span class="star s4"></span>
@@ -272,6 +308,7 @@
               <button id="act-star" type="button" aria-pressed="false" title="Star (S)">Star</button>
               <button id="act-done" type="button" aria-pressed="false" title="Mark done (D)">Done</button>
               <button id="act-archive" type="button" aria-pressed="false" title="Archive (E)">Archive</button>
+              <button id="act-burn" type="button" class="danger" title="Burn: delete for good (Shift+Delete)">Burn</button>
             </div>
           </header>
           <pre id="msg-body" class="body"></pre>
@@ -312,6 +349,7 @@
         <h2>Settings</h2>
         <ul id="settings-menu">
           <li><button type="button" data-section="inboxes" aria-current="true">Inboxes</button></li>
+          <li><button type="button" data-section="privacy">Privacy</button></li>
           <li><button type="button" data-section="network">Network</button></li>
           <li><button type="button" data-section="storage">Storage</button></li>
         </ul>
@@ -363,6 +401,7 @@
             <label class="choice-card"><input type="radio" name="edit-after" value="delete" /><span><b>Delete it from the drop</b></span></label>
           </div>
           <label class="check"><input id="edit-ack-failed" type="checkbox" /> Also delete messages that fail to open</label>
+          <p id="edit-notrace-hint" class="hint" hidden>In no-trace mode every message is left on the drop, whatever is chosen here.</p>
           <label class="field-label" for="edit-via">Route</label>
           <select id="edit-via" class="narrow-select">
             <option value="auto">Automatic</option>
@@ -407,9 +446,57 @@
           </div>
         </form>
 
+        <section class="pane" data-pane="privacy" hidden>
+          <h3>Privacy</h3>
+          <p class="lead">What this Mac keeps, and who can open it.</p>
+
+          <h3 class="sub">Keep messages on this Mac?</h3>
+          <div class="choice-cards" id="priv-keep">
+            <label class="choice-card"><input type="radio" name="priv-keep" value="keep" /><span><b>Keep</b><small>Messages are stored on this Mac.</small></span></label>
+            <label class="choice-card"><input type="radio" name="priv-keep" value="notrace" /><span><b>No trace</b><small>Read from memory, nothing stored. Check fetches the messages again each session.</small></span></label>
+          </div>
+          <p id="priv-option-note" class="hint" hidden>This session started in no-trace mode because Option was held when the app opened. Your setting is not changed.</p>
+          <div id="priv-notrace-notes" class="card soft" hidden>
+            <ul class="plain">
+              <li>The drop still holds every message until it expires. No-trace mode is about this Mac only, so messages are always left on the drop.</li>
+              <li>When memory runs short, macOS may write some of it to the disk (swap). With FileVault on, that is encrypted. Keep FileVault on in System Settings, Privacy and Security.</li>
+            </ul>
+          </div>
+
+          <div id="priv-encrypt-box">
+            <h3 class="sub">Encryption</h3>
+            <label class="check"><input id="priv-encrypt" type="checkbox" /> Encrypt messages on this Mac</label>
+            <p class="hint">Every stored message, file and note is sealed with your passphrase, so a copied disk or a backup shows nothing readable.</p>
+            <p class="hint">Messages stored before encryption was turned on may still be recoverable from unused space on the disk for a while. That is how SSDs work, and the app cannot reach those blocks.</p>
+            <div id="priv-progress" class="progress" hidden>
+              <p id="priv-progress-text" class="hint"></p>
+              <div class="bar-track"><i id="priv-progress-bar"></i></div>
+            </div>
+          </div>
+
+          <h3 class="sub">Lock</h3>
+          <label class="check"><input id="priv-lock" type="checkbox" /> Lock the app</label>
+          <p id="priv-lock-forced" class="hint" hidden>Always on while messages are encrypted: the passphrase opens them.</p>
+          <p id="priv-lock-plain" class="hint warn-text" hidden>Your messages are still readable on disk. Turn on encryption to protect them.</p>
+          <label class="check" id="priv-touchid-row"><input id="priv-touchid" type="checkbox" /> Unlock with Touch ID</label>
+          <label class="field-label" for="priv-idle">Lock after</label>
+          <select id="priv-idle" class="narrow-select">
+            <option value="0">Never on its own</option>
+            <option value="1">1 minute idle</option>
+            <option value="5">5 minutes idle</option>
+            <option value="15">15 minutes idle</option>
+            <option value="60">60 minutes idle</option>
+          </select>
+          <p class="hint">The app also locks when the Mac sleeps or its screen locks, and with Lock Now in the Nightside menu (Cmd+L).</p>
+          <div class="save-bar">
+            <p id="priv-error" class="error inline" hidden></p>
+            <span id="priv-note" class="saved-note" role="status" aria-live="polite"></span>
+          </div>
+        </section>
+
         <section class="pane" data-pane="storage" hidden>
           <h3>Storage</h3>
-          <p class="lead">Messages are kept on this Mac, one folder each. Back the folder up; the app never deletes anything in it unless you remove an inbox and ask it to.</p>
+          <p class="lead" id="store-lead">Messages are kept on this Mac, one folder each. Back the folder up; the app never deletes anything in it unless you remove an inbox and ask it to.</p>
           <p class="path" id="store-path"></p>
           <button id="open-store" type="button">Show in Finder</button>
           <p class="lead top">Settings are saved in this file. It holds no message and no key:</p>
