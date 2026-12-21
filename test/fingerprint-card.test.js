@@ -45,6 +45,21 @@ test("print mark: looks the same every time, reads back, and every one-bit chang
   assert.throws(() => mark.mark("too short"), /52 characters/);
 });
 
+test("print mark: the lean comes from the key, spreads over all 8 choices, and never changes what is read", () => {
+  const crypto = require("node:crypto");
+  const seen = new Map();
+  for (let i = 0; i < 4000; i++) {
+    const fp = [...crypto.randomBytes(52)].map((b) => "abcdefghijklmnopqrstuvwxyz234567"[b & 31]).join("");
+    const l = mark.lean(fp);
+    assert.deepEqual(l, mark.lean(fp));
+    const k = `${l.side}:${l.amount}`;
+    seen.set(k, (seen.get(k) || 0) + 1);
+    if (i < 50) assert.equal(mark.decode(mark.mark(fp).ridges.map((r) => r.breaks)), fp);
+  }
+  assert.equal(seen.size, 8);
+  for (const n of seen.values()) assert.ok(n > 350 && n < 650, `uneven lean spread: ${[...seen]}`);
+});
+
 test("qr: the key address fits one code at level M and the encoder is deterministic", () => {
   const text = `ns1:${FP_A}@drop.example.com`;
   const a = qr.encode(text, "M");

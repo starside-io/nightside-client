@@ -5,8 +5,9 @@
 // later, read back by a camera. The rule is written out in the spec, so
 // another client can draw and read the same picture. In short:
 //
-//   - 16 ridges, fixed shapes: 2 arches over the top, then 14 nested loops,
-//     like the loop pattern of a real fingertip.
+//   - 17 ridges, fixed shapes: 2 arches over the top, then 15 nested loops,
+//     like the loop pattern of a real fingertip, leaning left or right by
+//     one of four angles chosen from the fingerprint.
 //   - The payload is the 260 fingerprint bits, then a CRC-16 of them, then
 //     zero bits up to 290: 58 values of 5 bits.
 //   - Each ridge is cut into a fixed number of sectors (58 in all, by length);
@@ -28,9 +29,9 @@
   const VALUES = 58; // breaks, 5 bits each
   const SLOTS = 32;
   const LEAD = 3; // solid ridge kept at each end
-  const MARGIN = 2.2; // a break never sits this close to a sector edge
-  const GAP = 2.8; // length of one break
-  const STROKE = 1.9;
+  const MARGIN = 2; // a break never sits this close to a sector edge
+  const GAP = 2.5; // length of one break
+  const STROKE = 1.5;
   const INK = "#fdeb9e";
   const PAPER = "#06202b";
 
@@ -74,13 +75,30 @@
     return values;
   }
 
+  /**
+   * Which way the print leans and how far, from all 52 characters (FNV-1a):
+   * bit 0 the side (0 leans right, 1 leans left), bits 1 and 2 the amount.
+   */
+  function lean(fp) {
+    let h = 0x811c9dc5;
+    for (const ch of String(fp).toLowerCase()) {
+      h ^= ch.charCodeAt(0);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return { side: h & 1 ? -1 : 1, amount: LEANS[(h >>> 1) & 3] };
+  }
+
   // ---------- the fixed ridge shapes ----------
 
   const CX = 50;
   const CY = 51; // centre of the loop tops
   const OVAL = { cx: 50, cy: 53, a: 39, b: 43 }; // the finger's outline
-  const SLANT = 0.1; // the whole print leans a little, as a pressed finger does
-  const tilt = ([x, y]) => [x + (y - CY) * SLANT, y];
+  // The whole print leans, as a pressed finger does. Which way and how far
+  // comes from the fingerprint (lean(), below), so two keys usually differ at
+  // a glance; the lean carries no payload, and breaks are placed and read on
+  // the upright ridges, so a reader decodes them whatever the lean.
+  const LEANS = [6, 12, 18, 24]; // degrees
+  const FIT = 0.9; // scale that keeps the most leaning print inside the box
 
   /** Lowest y of a leg at x, where it meets the oval. */
   function ovalBottom(x) {
@@ -128,11 +146,10 @@
 
   function ridges() {
     const out = [];
-    out.push(arch(39.3, Math.PI * 1.15, Math.PI * 1.88));
-    out.push(arch(42.8, Math.PI * 1.24, Math.PI * 1.74));
-    for (let i = 10; i >= 0; i--) out.push(loop(2.6 + i * 3.3, i));
-    return out.map((raw) => {
-      const pts = raw.map(tilt);
+    out.push(arch(39.0, Math.PI * 1.15, Math.PI * 1.88));
+    out.push(arch(41.9, Math.PI * 1.24, Math.PI * 1.75));
+    for (let i = 14; i >= 0; i--) out.push(loop(2.4 + i * 2.4, i));
+    return out.map((pts) => {
       const len = [0];
       for (let k = 1; k < pts.length; k++) len.push(len[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
       return { pts, len, total: len[len.length - 1] };
@@ -193,6 +210,11 @@
    */
   function mark(fp) {
     const values = payload(fp);
+    const l = lean(fp);
+    const a = (-l.side * l.amount * Math.PI) / 180;
+    const cos = Math.cos(a) * FIT;
+    const sin = Math.sin(a) * FIT;
+    const tilt = ([x, y]) => [50 + (x - 50) * cos - (y - 52) * sin, 52 + (x - 50) * sin + (y - 52) * cos];
     let n = 0;
     const ridges = RIDGES.map((r, i) => {
       const breaks = [];
@@ -200,13 +222,16 @@
       const pieces = [];
       let from = 0;
       for (const b of breaks) {
-        pieces.push(piece(r, from, b));
+        pieces.push(piece(r, from, b).map(tilt));
         from = b + GAP;
       }
-      pieces.push(piece(r, from, r.total));
+      pieces.push(piece(r, from, r.total).map(tilt));
       return { breaks, pieces };
     });
-    return { version: VERSION, values, ridges };
+    // The core: a short ridge inside the innermost loop, as real prints have.
+    // It carries nothing.
+    const core = [[CX, CY + 2.2], [CX - 0.3, CY + 34]].map(tilt);
+    return { version: VERSION, values, lean: l, ridges, core };
   }
 
   /**
@@ -238,6 +263,7 @@
     if (background) out.push(["rect", { x: 0, y: 0, width: 100, height: 100, rx: 14, fill: PAPER }]);
     const paths = [];
     for (const r of m.ridges) for (const p of r.pieces) if (p.length > 1) paths.push(d(p));
+    paths.push(d(m.core));
     out.push(["path", { d: paths.join(""), fill: "none", stroke: INK, "stroke-width": STROKE, "stroke-linecap": "round", "stroke-linejoin": "round" }]);
     return out;
   }
@@ -272,5 +298,5 @@
     return svg;
   }
 
-  return { VERSION, bits, payload, crc16, mark, decode, toSvg, element, SECTORS };
+  return { VERSION, bits, payload, crc16, lean, mark, decode, toSvg, element, SECTORS };
 });
