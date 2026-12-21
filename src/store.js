@@ -30,6 +30,8 @@ const MSG_RE = /^[a-z2-7]{52}$/;
 const INBOX_RE = /^[a-z2-7]{6}$/;
 const MAX_PREVIEW = 25 * 1024 * 1024;
 const MAX_TEXT_PREVIEW = 512 * 1024;
+// Files the inspector may read back (spec 14): public facts, never a part.
+const RAW_FILES = ["manifest.txt", "reply-to"];
 
 function readJson(file) {
   try {
@@ -424,8 +426,19 @@ function createDiskStore(dataDir) {
     else fs.rmSync(pendingFile, { force: true });
   }
 
+  /** The stored manifest or reply-to of a message, for the inspector (spec 14). */
+  function rawFile(inboxId, id, name) {
+    if (!RAW_FILES.includes(name)) return null;
+    try {
+      return fs.readFileSync(path.join(messageDir(inboxId, id), name));
+    } catch {
+      return null;
+    }
+  }
+
   return {
     kind: "disk",
+    rawFile,
     scratch: () => dataDir,
     replyDir: async (inboxId, id) => ({ dir: messageDir(inboxId, id), cleanup: async () => {} }),
     exportCopy: async (inboxId, id, part) => attachmentPath(inboxId, id, part),
@@ -768,6 +781,15 @@ function createBlobStore({ kind, blobs, scratchRoot, dataDir }) {
 
   return {
     kind,
+    rawFile: (inboxId, id, name) => {
+      if (!RAW_FILES.includes(name)) return null;
+      try {
+        checkIds(inboxId, id);
+      } catch {
+        return null;
+      }
+      return blobs.get(`${base(inboxId, id)}/${name}`);
+    },
     root: { inbox: dataDir ? path.join(dataDir, "inbox") : "" },
     scratch: () => scratchRoot,
     ensure: () => {},
