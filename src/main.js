@@ -201,6 +201,13 @@ function registerIpc() {
     }
   });
 
+  // The inbox that already reads this drop or folder, so the wizard can say so early.
+  ipcMain.handle("inbox:duplicate", (_e, input) => {
+    const src = input && input.source === "folder" ? "folder" : "drop";
+    const dup = config.duplicateOf(cfg.inboxes, { id: String((input && input.id) || ""), source: src, dropUrl: String((input && input.dropUrl) || ""), folder: String((input && input.folder) || "") });
+    return dup ? { id: dup.id, name: dup.name } : null;
+  });
+
   ipcMain.handle("inbox:remove", async (_e, id, deleteMessages) => {
     const ib = findInbox(String(id));
     const known = store.knownInboxes().find((k) => k.id === String(id));

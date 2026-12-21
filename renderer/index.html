@@ -16,6 +16,11 @@
         <h1>Nightside</h1>
       </div>
       <div class="actions" id="bar-actions">
+        <span class="signal" aria-hidden="true">
+          <img src="satellite.svg" alt="" class="signal-sat" />
+          <span class="signal-line"><i></i><i></i><i></i></span>
+          <span class="signal-planet"></span>
+        </span>
         <span id="status" class="status" role="status" aria-live="polite"></span>
         <button id="waiting-btn" type="button" title="Ask the drop how many messages it holds, without fetching them">What is waiting</button>
         <button id="check" class="primary" type="button">Check for messages</button>
@@ -99,11 +104,10 @@
             </ul>
             <div id="wiz-doh-row" class="card soft" hidden>
               <h3>One more thing for name addresses</h3>
-              <p class="hint">An address like <code>tips@example.com</code> is looked up through a secure DNS server. That server can see which address you looked up, so pick one you trust. You can change it later under Settings, Network.</p>
+              <p class="hint">An address like <code>tips@example.com</code> is looked up through a secure DNS server. That server can see which address you looked up, so pick one you trust. Quad9 and Mullvad both say they keep no record of who asks. With Tor turned on, the server cannot see who asked at all. You can change it later under Settings, Network.</p>
               <div class="suggest" id="wiz-doh-suggest">
                 <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
                 <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
-                <button type="button" data-v="https://cloudflare-dns.com/dns-query">Cloudflare</button>
               </div>
               <label class="field-label" for="wiz-doh">Secure DNS server (DNS over HTTPS)</label>
               <input id="wiz-doh" type="text" spellcheck="false" autocomplete="off" placeholder="https://dns.quad9.net/dns-query" />
@@ -390,9 +394,8 @@
           <div class="suggest" id="net-doh-suggest">
             <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
             <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
-            <button type="button" data-v="https://cloudflare-dns.com/dns-query">Cloudflare</button>
           </div>
-          <p class="hint">The server learns which name you look up. Leave it empty if you only use web or key addresses.</p>
+          <p class="hint">Only used for name addresses. The server learns which name you look up; Quad9 and Mullvad both say they keep no record of who asks. With a Tor proxy set below, lookups go through Tor, so the server cannot see who asked. Leave it empty if you only use web or key addresses.</p>
           <label class="field-label" for="net-tor">Tor proxy</label>
           <input id="net-tor" type="text" spellcheck="false" placeholder="socks5h://127.0.0.1:9150 for Tor Browser" />
           <p class="hint">With Tor Browser open, use socks5h://127.0.0.1:9150. Leave empty to connect directly.</p>

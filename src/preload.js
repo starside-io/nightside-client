@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("nightside", {
   state: call("state:get"),
   verifyInbox: call("inbox:verify"),
   saveInbox: call("inbox:save"),
+  duplicateInbox: call("inbox:duplicate"),
   removeInbox: call("inbox:remove"),
   setNetwork: call("app:setNetwork"),
   pickKey: call("pick:key"),

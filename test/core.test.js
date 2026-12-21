@@ -52,6 +52,13 @@ test("inbox validation explains what is wrong", () => {
   assert.throws(() => config.validateInbox({ ...base, autoCheckMinutes: 2 }), /at least 5/);
 });
 
+test("the same drop cannot be added twice, however it is written", () => {
+  const inboxes = [{ id: "aaaaaa", name: "Tips", source: "drop", dropUrl: "https://Example.com/nightside/v1", folder: "" }];
+  assert.equal(config.duplicateOf(inboxes, { id: "", source: "drop", dropUrl: "https://example.com/nightside/v1/" }).name, "Tips");
+  assert.equal(config.duplicateOf(inboxes, { id: "aaaaaa", source: "drop", dropUrl: "https://example.com/nightside/v1" }), null);
+  assert.equal(config.duplicateOf(inboxes, { id: "", source: "drop", dropUrl: "https://example.com/other/v1" }), null);
+});
+
 test("the store moves a version 1 layout under its inbox and keeps markers", () => {
   const data = path.join(tmp, "data");
   fs.mkdirSync(path.join(data, "inbox", ID("a")), { recursive: true });

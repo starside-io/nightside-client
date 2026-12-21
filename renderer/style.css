@@ -1621,3 +1621,174 @@ h3.sub {
   border-color: var(--mint);
   color: var(--mint);
 }
+
+/* Inside a settings pane the save row is a plain footer line, not a boxed strip. */
+.pane .save-bar {
+  position: static;
+  background: none;
+  box-shadow: none;
+  padding: 18px 0 0;
+  margin-top: 28px;
+}
+
+/* ---------- signal: satellite to planet ---------- */
+
+.signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  width: 0;
+  overflow: hidden;
+  transition: opacity 0.25s, width 0.25s var(--ease);
+}
+
+body.signalling .signal,
+body.arrived .signal {
+  opacity: 1;
+  width: 84px;
+}
+
+.signal-sat {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  animation: bob 1.2s ease-in-out infinite;
+}
+
+.signal-line {
+  position: relative;
+  width: 40px;
+  height: 2px;
+  flex: none;
+}
+
+.signal-line i {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 6px var(--mint);
+  opacity: 0;
+  animation: beam 1.2s linear infinite;
+}
+
+.signal-line i:nth-child(2) {
+  animation-delay: 0.4s;
+}
+
+.signal-line i:nth-child(3) {
+  animation-delay: 0.8s;
+}
+
+body.arrived:not(.signal) .signal-line i {
+  animation: none;
+}
+
+.signal-planet {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #1b6b70, #0a3440 65%);
+  box-shadow: 0 0 0 1px rgba(122, 226, 207, 0.35);
+  transition: box-shadow 0.3s;
+}
+
+body.signalling .signal-planet {
+  animation: receive 1.2s ease-out infinite;
+}
+
+body.arrived .signal-planet {
+  box-shadow: 0 0 0 2px var(--butter), 0 0 14px var(--butter);
+}
+
+@keyframes beam {
+  0% { left: 0; opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { left: 36px; opacity: 0; }
+}
+
+@keyframes receive {
+  0%, 70% { box-shadow: 0 0 0 1px rgba(122, 226, 207, 0.35); }
+  85% { box-shadow: 0 0 0 2px var(--mint), 0 0 10px var(--mint); }
+  100% { box-shadow: 0 0 0 1px rgba(122, 226, 207, 0.35); }
+}
+
+/* In the big orbits, a beam runs from the satellite down to the planet. It
+   rides on the rotating path, so it always points at the planet. */
+.orbit .sat-path::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  width: 2px;
+  margin-left: -1px;
+  height: calc(31% - 14px);
+  background: repeating-linear-gradient(180deg, var(--mint) 0 4px, transparent 4px 10px);
+  background-size: 2px 20px;
+  opacity: 0;
+  transition: opacity 0.3s;
+  filter: drop-shadow(0 0 3px var(--mint));
+}
+
+body.signalling .orbit .sat-path::before {
+  opacity: 0.9;
+  animation: beam-down 0.6s linear infinite;
+}
+
+body.signalling .orbit .planet,
+body.arrived .orbit .planet {
+  box-shadow: inset -10px -8px 0 rgba(0, 0, 0, 0.25), 0 0 46px rgba(122, 226, 207, 0.3);
+}
+
+body.arrived .orbit .planet {
+  box-shadow: inset -10px -8px 0 rgba(0, 0, 0, 0.25), 0 0 60px rgba(253, 235, 158, 0.45);
+}
+
+@keyframes beam-down {
+  to { background-position: 0 20px; }
+}
+
+/* ---------- planet clouds ---------- */
+
+.orbit .planet {
+  overflow: hidden;
+  transition: box-shadow 0.4s;
+}
+
+.orbit .planet::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 200%;
+  background-image:
+    radial-gradient(ellipse 22% 9% at 12% 28%, rgba(217, 233, 220, 0.28), transparent 70%),
+    radial-gradient(ellipse 30% 7% at 38% 46%, rgba(217, 233, 220, 0.2), transparent 70%),
+    radial-gradient(ellipse 18% 6% at 30% 70%, rgba(217, 233, 220, 0.22), transparent 70%),
+    radial-gradient(ellipse 26% 8% at 62% 22%, rgba(217, 233, 220, 0.18), transparent 70%),
+    radial-gradient(ellipse 24% 7% at 80% 58%, rgba(217, 233, 220, 0.24), transparent 70%),
+    radial-gradient(ellipse 14% 5% at 92% 80%, rgba(217, 233, 220, 0.18), transparent 70%);
+  background-size: 50% 100%;
+  background-repeat: repeat-x;
+  animation: clouds 48s linear infinite;
+}
+
+/* The lit side and the night side, drawn over the clouds so the sphere reads. */
+.orbit .planet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, rgba(122, 226, 207, 0.12) 0%, transparent 38%, rgba(3, 16, 22, 0.55) 78%);
+}
+
+@keyframes clouds {
+  to { transform: translateX(-50%); }
+}

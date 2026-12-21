@@ -212,9 +212,37 @@ function validateApp(input, inboxes = []) {
   return app;
 }
 
+/** The same drop written two ways compares equal: case of the host, a trailing slash. */
+function sameAddress(a, b) {
+  const norm = (s) => {
+    const t = String(s || "").trim().replace(/\/+$/, "");
+    try {
+      const u = new URL(t);
+      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, "")}`;
+    } catch {
+      return t.toLowerCase();
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+/** Another inbox that already reads the same drop or folder, or null. */
+function duplicateOf(inboxes, ib) {
+  return (
+    inboxes.find(
+      (x) =>
+        x.id !== ib.id &&
+        x.source === ib.source &&
+        (ib.source === "drop" ? sameAddress(x.dropUrl, ib.dropUrl) : path.resolve(x.folder) === path.resolve(ib.folder)),
+    ) || null
+  );
+}
+
 /** Adds or replaces an inbox (by id) and saves. Returns the saved inbox. */
 function putInbox(config, input) {
   const ib = validateInbox(input);
+  const dup = duplicateOf(config.inboxes, ib);
+  if (dup) throw new Error(`You already have this ${ib.source === "drop" ? "drop" : "folder"} as "${dup.name}".`);
   const taken = new Set(config.inboxes.map((x) => x.id));
   const i = config.inboxes.findIndex((x) => x.id === ib.id);
   if (i === -1) ib.id = newInboxId(taken);
@@ -247,6 +275,8 @@ module.exports = {
   validateInbox,
   validateApp,
   putInbox,
+  duplicateOf,
+  sameAddress,
   removeInbox,
   setApp,
   newInboxId,

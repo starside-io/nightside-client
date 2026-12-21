@@ -122,6 +122,20 @@ function busy(on) {
   document.body.classList.toggle("busy", on);
 }
 
+// The satellite talks to the planet while the drop is being asked, also for
+// background checks that do not lock the buttons. A short flash when news landed.
+let signals = 0;
+function signal(on) {
+  signals = Math.max(0, signals + (on ? 1 : -1));
+  document.body.classList.toggle("signalling", signals > 0);
+}
+function arrived() {
+  document.body.classList.remove("arrived");
+  void document.body.offsetWidth;
+  document.body.classList.add("arrived");
+  setTimeout(() => document.body.classList.remove("arrived"), 1600);
+}
+
 function inboxName(id) {
   const r = (st.rows || []).find((x) => x.id === id);
   return r ? r.name : "";
@@ -535,13 +549,16 @@ async function check(inboxId, quiet) {
     setStatus(inboxId ? `Checking ${inboxName(inboxId)}...` : "Checking for messages...");
     showError(null);
   }
+  signal(true);
   try {
     const r = await api.check(inboxId || null);
     st.rows = r.rows;
+    if (r.results.some((x) => x.added && x.added.length)) arrived();
     const s = summarize(r.results);
     if (!quiet || r.results.some((x) => x.added && x.added.length)) setStatus(s);
     await loadList();
   } finally {
+    signal(false);
     if (!quiet) {
       btn.disabled = false;
       busy(false);
@@ -556,6 +573,7 @@ async function waiting() {
   busy(true);
   showError(null);
   setStatus("Asking the drop...");
+  signal(true);
   try {
     const r = await api.waiting(scope.inboxId);
     if (!r.ok) {
@@ -566,6 +584,7 @@ async function waiting() {
     const total = r.total === 1 ? "1 message on the drop" : `${r.total} messages on the drop`;
     setStatus(`${total}, ${r.unread} not on this Mac yet`);
   } finally {
+    signal(false);
     btn.disabled = false;
     busy(false);
   }
@@ -736,6 +755,8 @@ async function wizardNext() {
         if (!/^https:\/\//i.test(wz.doh)) return wizError("Pick a secure DNS server for this name address, or paste one that starts with https://");
       }
     } else if (!d.folder) return wizError("Choose the folder that sealed messages are put in.");
+    const dup = await api.duplicateInbox({ source: d.source, dropUrl: d.dropUrl, folder: d.folder });
+    if (dup) return wizError(`You already have this ${d.source === "drop" ? "drop" : "folder"} as "${dup.name}". Open it from the sidebar, or change it under Settings.`);
   } else if (name === "key") {
     if (!d.keyFile) return wizError("Choose your key file to continue.");
   } else if (name === "after") {
