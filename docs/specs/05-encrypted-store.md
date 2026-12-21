@@ -32,6 +32,24 @@ Needs: 00 (F2, F3).
    made, Open in Preview is disabled rather than falling back to disk.
 3. SSD wear levelling means files written in plain form before encryption was turned on may
    survive in free blocks. The settings page says this once, plainly.
+4. The store key is a random 256-bit key kept in the vault (`vault.bin` in the app's data
+   folder). Sealed files sit directly in `inbox/` under random 32-character hex names, next to
+   a sealed `index`. Each file is AES-256-GCM under HKDF-SHA256(store key, "nightside-store-file-v1:"
+   + relative path), with the path as associated data. A file is iv, tag and ciphertext, with no
+   header.
+5. The sealed store keeps no named copies of attachments (`files/`): the part files hold the same
+   bytes. Converting back writes the named copies again, quarantined as before.
+6. Without a RAM disk, encryption cannot be turned on, and checking and replying are refused, as
+   in decision 2: plain parts are never written to the SSD while encryption is on.
+7. Turning encryption on turns the lock on (06), since the passphrase is needed at every launch.
+   It stays on, greyed out, while the store is encrypted.
+8. Resuming: an encryption that did not finish is finished right after the next unlock; a
+   decryption that did not finish asks for the passphrase at the next launch, then finishes. A
+   progress bar shows on the lock screen or in Settings.
+9. A RAM disk a crash left attached is taken back at the next launch while encryption is on, so
+   messages fetched but not yet sealed are sealed at the next check. Other modes detach it.
+10. Burned message ids (08) are kept in the sealed store, so the command line does not fetch them
+    again. They become plain `stored` markers when converting back.
 
 ## Done when
 
