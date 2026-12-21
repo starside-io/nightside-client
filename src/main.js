@@ -22,7 +22,7 @@ const doh = require("./doh");
 const { createContacts, keyAddressFingerprint } = require("./contacts");
 const { checkHealth } = require("./health");
 const inspector = require("./inspect");
-const starChart = require("../renderer/starchart");
+const printMark = require("../renderer/printmark");
 
 app.setName("Nightside Client");
 // For tests: keep the data somewhere else than the real store.
@@ -711,7 +711,7 @@ async function shareInfo(ib) {
   if (!key.ok) return key;
   const out = { ok: true, name: ib.name, fingerprint: key.fingerprint, keyAddress: null, host: null, note: "" };
   if (ib.source === "folder") {
-    out.note = "This inbox reads a folder, so it has no web address to share. The star chart and the fingerprint still let people check your key.";
+    out.note = "This inbox reads a folder, so it has no web address to share. The fingerprint drawing and the fingerprint text still let people check your key.";
     return out;
   }
   let addr;
@@ -972,9 +972,9 @@ function registerIpc() {
         if (!ib) return fail("This inbox no longer exists.");
         const key = await inbox.keyFingerprint(ib.keyFile);
         if (!key.ok) return key;
-        const r = await dialog.showSaveDialog(win, { title: "Save star chart", defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(ib.name)} star chart.svg`), buttonLabel: "Save" });
+        const r = await dialog.showSaveDialog(win, { title: "Save fingerprint drawing", defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(ib.name)} fingerprint.svg`), buttonLabel: "Save" });
         if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
-        fs.writeFileSync(r.filePath, starChart.toSvg(key.fingerprint), { mode: 0o644 });
+        fs.writeFileSync(r.filePath, printMark.toSvg(key.fingerprint), { mode: 0o644 });
         return { ok: true };
       }),
     ),

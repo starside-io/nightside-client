@@ -813,7 +813,7 @@ async function runCheck() {
             ? "The drop answered. One message is waiting for you."
             : `The drop answered. ${r.waiting} messages are waiting for you.`;
     $("wiz-fingerprint").textContent = groups(r.fingerprint);
-    $("wiz-chart").replaceChildren(window.NightsideStarChart.element(r.fingerprint));
+    $("wiz-chart").replaceChildren(window.NightsidePrintMark.element(r.fingerprint));
     $("wiz-drop-facts").hidden = true;
     if (wz.data.source === "drop") wizardFacts(wz.data.dropUrl, r.fingerprint);
     $("wiz-check-lead").textContent = "Everything checks out.";
@@ -1684,7 +1684,7 @@ document.addEventListener("keydown", (e) => {
 const groups = (fp) => String(fp || "").match(/.{1,4}/g).join(" ");
 
 function chart(fp, size) {
-  return window.NightsideStarChart.element(fp, size);
+  return window.NightsidePrintMark.element(fp, size);
 }
 
 function formatTtl(s) {

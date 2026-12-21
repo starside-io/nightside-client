@@ -2020,7 +2020,7 @@ body.arrived .signal {
   flex: none;
 }
 
-/* ---------- star charts (spec 12) ---------- */
+/* ---------- fingerprint drawings (spec 12) ---------- */
 
 .chart-box {
   width: 132px;
@@ -2038,7 +2038,7 @@ body.arrived .signal {
   height: 52px;
 }
 
-.chart-box .star-chart {
+.chart-box .print-mark {
   width: 100%;
   height: 100%;
   display: block;
@@ -2306,7 +2306,7 @@ dl.facts.compact {
   flex: none;
 }
 
-.share-chart .star-chart {
+.share-chart .print-mark {
   width: 100%;
   height: 100%;
 }

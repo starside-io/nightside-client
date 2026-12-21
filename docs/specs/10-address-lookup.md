@@ -10,7 +10,7 @@ Needs: 00, 09.
   reachable from the menu.
 - Accepts a drop URL, a key address (`ns1:FINGERPRINT@host`) or a name address
   (`contact@example.com`).
-- Shows: the owner fingerprint (and its star chart from 12), whether the descriptor's signatures
+- Shows: the owner fingerprint (and its fingerprint drawing from 12), whether the descriptor's signatures
   verify, the drop's addresses (https and onion), the message types and profiles it accepts, size
   limits, and whether it gives receipts. If the address is a saved contact (11), says whether the
   fingerprint matches.
@@ -37,7 +37,7 @@ Needs: 00, 09.
    under a token, for the inspector (14), until the app locks.
 4. The panel is its own page, opened from Tools, Look Up an Address (Cmd+Shift+L) and from a
    contact's Look up. The field on the compose screen comes with 15. In the add inbox wizard the
-   check step shows the owner's star chart and, for a drop, the facts of this lookup.
+   check step shows the owner's fingerprint drawing and, for a drop, the facts of this lookup.
 5. A name address with no DNS server set shows the server choices in the panel: Control D and NextDNS first (they say their free servers keep no logs), then Quad9 (needs HTTP/2, which the command line speaks from 1.1.0), then Cloudflare. Mullvad is left out because its DNS service shut down on 2 Nov 2026.
    "Use it from now on" (on by default) saves the server under Settings, Network.
 6. Next to "Found through DNS" the result says whether the answer was checked with DNSSEC (the

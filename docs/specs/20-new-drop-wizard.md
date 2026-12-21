@@ -9,7 +9,7 @@ Needs: 00, 01, 12.
 
 1. **Name the drop.** Such as "Contact form". Becomes the folder `~/.nightside/<slug>/`.
 2. **Make the key.** `nightside init --dir ~/.nightside/<slug>` creates the key file. The app
-   shows the fingerprint and its star chart, and a backup reminder: "Copy this key file
+   shows the fingerprint and its drawing, and a backup reminder: "Copy this key file
    somewhere safe. Without it you cannot read your messages. Never put it in a synced folder."
 3. **Where it will live.** The drop's https address (and an onion address if the person has one),
    chosen from presets with explanations:

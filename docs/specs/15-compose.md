@@ -8,7 +8,7 @@ Needs: 00, 09, 10, 11.
 
 - A Compose button in the top bar (Cmd+N). A full-pane composer:
   - **To:** address or contact, with the lookup result (10) underneath: owner fingerprint and its
-    star chart, verified or not, contact match (11).
+    fingerprint drawing, verified or not, contact match (11).
   - **Type and profile:** filled automatically when the drop accepts only one; a menu otherwise.
   - **From (optional):** contact details sealed for the owner only.
   - **Message** and **Attach files**, with the drop's size limit shown as a bar that fills.

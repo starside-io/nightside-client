@@ -364,7 +364,7 @@
             <button id="changed-accept" type="button" class="danger">Accept new key</button>
           </div>
           <div id="changed-compare" class="compare" hidden>
-            <p>Ask the owner for their fingerprint through a channel you already trust: in person, on a call you placed yourself, or on printed material. Then compare it with the new key below, character by character, or compare the star charts.</p>
+            <p>Ask the owner for their fingerprint through a channel you already trust: in person, on a call you placed yourself, or on printed material. Then compare it with the new key below, character by character, or compare the two fingerprint drawings.</p>
             <div class="compare-grid">
               <figure><div id="changed-old-chart" class="chart-box"></div><figcaption>Saved key<span id="changed-old-fp" class="fp-small"></span></figcaption></figure>
               <figure><div id="changed-new-chart" class="chart-box"></div><figcaption>New key<span id="changed-new-fp" class="fp-small"></span></figcaption></figure>
@@ -544,7 +544,7 @@
         <section class="pane" data-pane="share" hidden>
           <button type="button" class="back link" id="share-back">&#8592; All inboxes</button>
           <h3 id="share-title">Share</h3>
-          <p class="lead">People who write to you can check that they reach the real you: they compare this star chart or the fingerprint with what their app shows, or scan the code.</p>
+          <p class="lead">People who write to you can check that they reach the real you: they compare this fingerprint drawing or the fingerprint text with what their app shows, or scan the code.</p>
           <p id="share-busy" class="lock-busy" hidden><span class="spinner" aria-hidden="true"></span><span>Reading your key...</span></p>
           <p id="share-error" class="error inline" hidden></p>
           <div id="share-card" class="share-card" hidden>
@@ -561,10 +561,10 @@
           <div class="row" id="share-actions" hidden>
             <button id="share-copy" type="button" class="primary">Copy key address</button>
             <button id="share-png" type="button">Save card as PNG</button>
-            <button id="share-svg" type="button">Save star chart as SVG</button>
+            <button id="share-svg" type="button">Save fingerprint drawing as SVG</button>
             <span id="share-done" class="saved-note" role="status" aria-live="polite"></span>
           </div>
-          <p class="hint">The star chart is for comparing by eye; the code holds your key address, for a phone or another Nightside app to scan.</p>
+          <p class="hint">The fingerprint drawing carries your whole key fingerprint and is made for comparing by eye; the code holds your key address, for a phone or another Nightside app to scan.</p>
         </section>
 
         <section class="pane" data-pane="health" hidden>
@@ -733,7 +733,7 @@
       </div>
     </div>
 
-    <script src="starchart.js"></script>
+    <script src="printmark.js"></script>
     <script src="qr.js"></script>
     <script src="app.js"></script>
   </body>

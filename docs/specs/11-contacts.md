@@ -7,7 +7,7 @@ Needs: 00 (F3 vault), 10.
 
 ## What the person sees
 
-- A Contacts page: name, address, fingerprint star chart, date added, last used.
+- A Contacts page: name, address, fingerprint drawing, date added, last used.
 - Save as contact from a lookup (10), from a sent message (16), or by hand.
 - Compose (15) suggests contacts as the person types.
 - On a fingerprint change: a full-width red warning before anything is sent: "The key for this

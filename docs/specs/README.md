@@ -39,6 +39,6 @@ Every spec lists its defaults as numbered decisions. These ones matter most:
    deletes on this Mac only.
 3. **16 re-authentication:** receipt words ask for Touch ID or the passphrase on every reveal.
 4. **18 density:** maximum packing (level L, 2,667 bytes a code) by default on screen.
-5. **12 star chart:** the visual fingerprint is a new, versioned drawing rule. Worth proposing to
+5. **12 fingerprint drawing:** the visual fingerprint is a new, versioned drawing rule (print v1). Worth proposing to
    the protocol docs so other clients draw the same chart.
 6. **19 decoder:** one third-party QR decoding library is added, sandboxed.
