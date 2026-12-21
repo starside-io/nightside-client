@@ -209,9 +209,6 @@ function renderRows() {
   };
   if (rows.length > 1) add(null, "All inboxes", rows.reduce((n, r) => n + r.unread, 0), "all");
   for (const r of rows) add(r.id, r.removed ? `${r.name} (removed)` : r.name, r.unread, r.removed ? "removed" : "");
-  const one = scope.inboxId && !(rows.find((r) => r.id === scope.inboxId) || {}).removed;
-  $("waiting-btn").disabled = !one;
-  $("waiting-btn").title = one ? "Ask the drop how many messages it holds, without fetching them" : "Choose one inbox first";
 }
 
 // ---------- list ----------
@@ -563,30 +560,6 @@ async function check(inboxId, quiet) {
       btn.disabled = false;
       busy(false);
     }
-  }
-}
-
-async function waiting() {
-  if (!scope.inboxId) return;
-  const btn = $("waiting-btn");
-  btn.disabled = true;
-  busy(true);
-  showError(null);
-  setStatus("Asking the drop...");
-  signal(true);
-  try {
-    const r = await api.waiting(scope.inboxId);
-    if (!r.ok) {
-      showError(r.error);
-      setStatus("");
-      return;
-    }
-    const total = r.total === 1 ? "1 message on the drop" : `${r.total} messages on the drop`;
-    setStatus(`${total}, ${r.unread} not on this Mac yet`);
-  } finally {
-    signal(false);
-    btn.disabled = false;
-    busy(false);
   }
 }
 
@@ -1111,7 +1084,6 @@ let searchTimer = null;
 // ---------- wiring ----------
 
 $("check").addEventListener("click", () => check(scope.inboxId));
-$("waiting-btn").addEventListener("click", waiting);
 $("reply-form").addEventListener("submit", sendReply);
 $("error-close").addEventListener("click", () => showError(null));
 $("settings-btn").addEventListener("click", () => {

@@ -1792,3 +1792,10 @@ body.arrived .orbit .planet {
 @keyframes clouds {
   to { transform: translateX(-50%); }
 }
+
+/* Collapsed it clips; once shown, let the planet's glow spill out. */
+body.signalling .signal,
+body.arrived .signal {
+  overflow: visible;
+  padding: 0 4px;
+}

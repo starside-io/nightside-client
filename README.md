@@ -19,8 +19,7 @@ the key owns it before saving anything. More inboxes can be added the same way, 
 sidebar or Settings.
 
 **Check for messages** fetches and opens every new message of the selected inbox, or of
-every inbox one after another. **What is waiting** lists what one drop holds without
-fetching anything (`nightside inbox --list`).
+every inbox one after another, and stores them on this Mac.
 
 Messages can be starred, marked done and archived (S, D and E), selected in bulk with
 Cmd-click and Shift-click, and searched offline (Cmd+F). Archiving and the other states
