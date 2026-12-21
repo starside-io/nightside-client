@@ -62,7 +62,7 @@ function decodeString(quoted) {
 function where(app, inbox) {
   return inbox.source === "folder"
     ? ["--folder", inbox.folder]
-    : ["--at", inbox.dropUrl, ...cli.routeArgs(app, inbox), ...cli.testArgs(inbox.dropUrl)];
+    : ["--at", inbox.dropUrl, ...cli.routeArgs(app, inbox), ...cli.testArgs(inbox.dropUrl, app)];
 }
 
 function fail(raw) {
@@ -89,8 +89,13 @@ async function checkInbox(store, app, inbox) {
 
 /** Asks the drop to delete one message. Only with a command line that can. */
 async function ackOne(app, inbox, id) {
-  const r = await cli.run(["inbox", ...where(app, inbox), "--key", inbox.keyFile, "--ack", id], { timeoutMs: 120000 });
-  return r.code === 0;
+  try {
+    const r = await cli.run(["inbox", ...where(app, inbox), "--key", inbox.keyFile, "--ack", id], { timeoutMs: 120000 });
+    return r.code === 0;
+  } catch {
+    // No route (Tor is on and not running): kept as a pending acknowledgement.
+    return false;
+  }
 }
 
 /** Acknowledges the burns that could not reach the drop before. */
