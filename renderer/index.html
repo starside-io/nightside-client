@@ -21,6 +21,7 @@
           <span class="signal-line"><i></i><i></i><i></i></span>
           <span class="signal-planet"></span>
         </span>
+        <span id="tor-mark" class="tor-mark" hidden role="img" aria-label="Tor"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="onion" d="M12 3c-.4 1.6-1.6 2.6-3 3.6C6.6 8.3 5 10.2 5 13.4 5 17.6 8.1 21 12 21s7-3.4 7-7.6c0-3.2-1.6-5.1-4-6.8-1.4-1-2.6-2-3-3.6Z" /><path class="onion" d="M12 7.5c-1.6 1.4-3.6 3-3.6 6 0 2.6 1.6 4.6 3.6 4.6s3.6-2 3.6-4.6c0-3-2-4.6-3.6-6Z" /><path class="onion" d="M12 11c-.7.8-1.3 1.6-1.3 2.6 0 1.2.6 2 1.3 2s1.3-.8 1.3-2c0-1-.6-1.8-1.3-2.6Z" /><path class="cross" d="M4 4l16 16" /></svg></span>
         <span id="status" class="status" role="status" aria-live="polite"></span>
         <button id="check" class="primary" type="button">Check for messages</button>
         <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" title="Settings">
@@ -193,7 +194,11 @@
             <h3>All good</h3>
             <p id="wiz-check-waiting"></p>
             <p class="hint">Your key's fingerprint. If someone gives you a fingerprint to compare, it should match exactly:</p>
-            <p class="fingerprint" id="wiz-fingerprint"></p>
+            <div class="owner-line">
+              <div id="wiz-chart" class="chart-box small" aria-hidden="true"></div>
+              <p class="fingerprint" id="wiz-fingerprint"></p>
+            </div>
+            <dl id="wiz-drop-facts" class="facts compact" hidden></dl>
           </div>
           <div id="wiz-check-fail" class="card warn" hidden>
             <h3 id="wiz-fail-title"></h3>
@@ -342,6 +347,80 @@
       </section>
     </main>
 
+    <!-- Look up an address (spec 10) -->
+    <main id="view-lookup" class="view tool" hidden>
+      <div id="lookup-changed" class="key-changed" hidden role="alert">
+        <div class="key-changed-inner">
+          <h2>The key for this address changed since you saved it.</h2>
+          <p>This happens when the owner sets up a new key, or when someone is pretending to be them.</p>
+          <p class="hint" id="changed-who"></p>
+          <div class="row">
+            <button id="changed-cancel" type="button" class="primary">Cancel</button>
+            <button id="changed-check" type="button">Check another way</button>
+            <button id="changed-accept" type="button" class="danger">Accept new key</button>
+          </div>
+          <div id="changed-compare" class="compare" hidden>
+            <p>Ask the owner for their fingerprint through a channel you already trust: in person, on a call you placed yourself, or on printed material. Then compare it with the new key below, character by character, or compare the star charts.</p>
+            <div class="compare-grid">
+              <figure><div id="changed-old-chart" class="chart-box"></div><figcaption>Saved key<span id="changed-old-fp" class="fp-small"></span></figcaption></figure>
+              <figure><div id="changed-new-chart" class="chart-box"></div><figcaption>New key<span id="changed-new-fp" class="fp-small"></span></figcaption></figure>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tool-col">
+        <button id="lookup-back" class="back link" type="button">&#8592; Back to inbox</button>
+        <h2>Look up an address</h2>
+        <p class="lead">See who owns a drop before you write to it. Paste a drop address, a key address or a name address.</p>
+        <form id="lookup-form" class="lookup-row" novalidate>
+          <input id="lookup-address" type="text" spellcheck="false" autocomplete="off" placeholder="tips@example.com" aria-label="Address to look up" />
+          <button id="lookup-go" class="primary" type="submit">Look up</button>
+        </form>
+        <ul class="examples">
+          <li><code>https://example.com/nightside/v1</code> a web address</li>
+          <li><code>tips@example.com</code> a name address</li>
+          <li><code>ns1:abcd...@example.com</code> a key address</li>
+        </ul>
+        <div id="lookup-doh" class="card soft" hidden>
+          <h3>Name addresses need a secure DNS server</h3>
+          <p class="hint">An address like tips@example.com is looked up through a DNS over HTTPS server. That server learns which name you looked up, so pick one you trust. Quad9 and Mullvad both say they keep no record of who asks. With Tor on, the server cannot see who asked at all.</p>
+          <div class="suggest" id="lookup-doh-suggest">
+            <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
+            <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
+          </div>
+          <label class="field-label" for="lookup-doh-url">Secure DNS server (DNS over HTTPS)</label>
+          <input id="lookup-doh-url" type="text" spellcheck="false" autocomplete="off" placeholder="https://dns.quad9.net/dns-query" />
+          <label class="check"><input id="lookup-doh-save" type="checkbox" checked /> Use it from now on (saved under Settings, Network)</label>
+        </div>
+        <p id="lookup-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Looking up...</span></p>
+        <div id="lookup-error" class="card bad" hidden role="alert">
+          <h3 id="lookup-error-title"></h3>
+          <p id="lookup-error-detail"></p>
+          <div id="lookup-mismatch" class="mismatch" hidden>
+            <p class="hint">Expected</p><p class="fp-small" id="lookup-expected"></p>
+            <p class="hint">Found</p><p class="fp-small" id="lookup-found"></p>
+          </div>
+        </div>
+        <div id="lookup-result" hidden>
+          <div class="card owner-card">
+            <div id="lookup-chart" class="chart-box" aria-hidden="true"></div>
+            <div class="grow">
+              <p class="hint">Owner fingerprint</p>
+              <p class="fingerprint" id="lookup-fp"></p>
+              <p class="ok-line" id="lookup-verified"></p>
+              <p class="hint" id="lookup-dns" hidden></p>
+              <p id="lookup-contact" class="contact-line" hidden></p>
+            </div>
+          </div>
+          <dl class="facts" id="lookup-facts"></dl>
+          <div class="row">
+            <button id="lookup-save" type="button" class="primary">Save as contact</button>
+            <button id="lookup-inspect" type="button">Inspect descriptor</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
     <!-- Settings -->
     <main id="view-settings" class="view settings" hidden>
       <nav class="settings-nav" aria-label="Settings sections">
@@ -349,6 +428,7 @@
         <h2>Settings</h2>
         <ul id="settings-menu">
           <li><button type="button" data-section="inboxes" aria-current="true">Inboxes</button></li>
+          <li><button type="button" data-section="contacts">Contacts</button></li>
           <li><button type="button" data-section="privacy">Privacy</button></li>
           <li><button type="button" data-section="network">Network</button></li>
           <li><button type="button" data-section="storage">Storage</button></li>
@@ -434,10 +514,17 @@
             <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
             <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
           </div>
-          <p class="hint">Only used for name addresses. The server learns which name you look up; Quad9 and Mullvad both say they keep no record of who asks. With a Tor proxy set below, lookups go through Tor, so the server cannot see who asked. Leave it empty if you only use web or key addresses.</p>
-          <label class="field-label" for="net-tor">Tor proxy</label>
-          <input id="net-tor" type="text" spellcheck="false" placeholder="socks5h://127.0.0.1:9150 for Tor Browser" />
-          <p class="hint">With Tor Browser open, use socks5h://127.0.0.1:9150. Leave empty to connect directly.</p>
+          <p class="hint">Only used for name addresses. The server learns which name you look up; Quad9 and Mullvad both say they keep no record of who asks. With Tor on, lookups go through Tor, so the server cannot see who asked. Leave it empty if you only use web or key addresses.</p>
+          <h3 class="sub">Tor</h3>
+          <label class="check"><input id="net-tor-on" type="checkbox" /> Send everything through Tor</label>
+          <p class="hint">Checks, replies, lookups and DNS all go through Tor, so drops and DNS servers cannot see where you are. Tor Browser must be open, or the tor service running. While Tor is on and not running, nothing is sent at all.</p>
+          <div class="tor-row">
+            <p id="net-tor-status" class="tor-status" role="status" aria-live="polite"></p>
+            <button id="net-tor-test" type="button">Test Tor now</button>
+          </div>
+          <label class="field-label" for="net-tor">Other Tor address (optional)</label>
+          <input id="net-tor" type="text" spellcheck="false" placeholder="socks5h://127.0.0.1:9150" />
+          <p class="hint">The app looks for Tor Browser at 127.0.0.1:9150, then the tor service at 127.0.0.1:9050. Only fill this in if your Tor listens somewhere else.</p>
           <div class="save-bar">
             <p id="net-error" class="error inline" hidden></p>
             <span id="net-note" class="saved-note" role="status" aria-live="polite"></span>
@@ -445,6 +532,90 @@
             <button class="primary" type="submit">Save</button>
           </div>
         </form>
+
+        <section class="pane" data-pane="share" hidden>
+          <button type="button" class="back link" id="share-back">&#8592; All inboxes</button>
+          <h3 id="share-title">Share</h3>
+          <p class="lead">People who write to you can check that they reach the real you: they compare this star chart or the fingerprint with what their app shows, or scan the code.</p>
+          <p id="share-busy" class="lock-busy" hidden><span class="spinner" aria-hidden="true"></span><span>Reading your key...</span></p>
+          <p id="share-error" class="error inline" hidden></p>
+          <div id="share-card" class="share-card" hidden>
+            <div id="share-chart" class="share-chart" aria-hidden="true"></div>
+            <div class="share-side">
+              <p class="share-name" id="share-name"></p>
+              <div id="share-qr" class="share-qr"></div>
+              <p class="share-label">Owner fingerprint</p>
+              <p class="share-fp" id="share-fp"></p>
+              <p class="share-addr" id="share-addr"></p>
+            </div>
+          </div>
+          <p id="share-note" class="hint" hidden></p>
+          <div class="row" id="share-actions" hidden>
+            <button id="share-copy" type="button" class="primary">Copy key address</button>
+            <button id="share-png" type="button">Save card as PNG</button>
+            <button id="share-svg" type="button">Save star chart as SVG</button>
+            <span id="share-done" class="saved-note" role="status" aria-live="polite"></span>
+          </div>
+          <p class="hint">The star chart is for comparing by eye; the code holds your key address, for a phone or another Nightside app to scan.</p>
+        </section>
+
+        <section class="pane" data-pane="health" hidden>
+          <button type="button" class="back link" id="health-back">&#8592; All inboxes</button>
+          <div class="pane-head">
+            <h3 id="health-title">Health</h3>
+            <button id="health-run" type="button">Check again</button>
+          </div>
+          <p class="lead">Whether this drop works and what it holds. Checking only reads: it never fetches or deletes a message.</p>
+          <p id="health-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Checking the drop...</span></p>
+          <div id="health-body"></div>
+        </section>
+
+        <section class="pane" data-pane="contacts" hidden>
+          <div class="pane-head">
+            <h3>Contacts</h3>
+            <button id="contacts-add" type="button" class="primary">Add contact</button>
+          </div>
+          <p class="lead">Drops of other people, each pinned to the key the app saw the first time. If that key ever changes, the app warns you before anything is sent.</p>
+          <p id="contacts-session" class="hint warn-text" hidden>No-trace mode: contacts you add or change now last for this session only.</p>
+          <div id="contacts-locked" class="card soft" hidden>
+            <h3 id="contacts-locked-title"></h3>
+            <p class="hint" id="contacts-locked-text"></p>
+            <form id="contacts-pass-form" class="pass-fields" novalidate>
+              <label class="field-label" for="contacts-pass">Passphrase</label>
+              <input id="contacts-pass" type="password" autocomplete="off" spellcheck="false" />
+              <label class="field-label" for="contacts-pass2" id="contacts-pass2-label">The same passphrase again</label>
+              <input id="contacts-pass2" type="password" autocomplete="off" spellcheck="false" />
+              <div class="row"><button id="contacts-pass-go" type="submit" class="primary"></button></div>
+            </form>
+          </div>
+          <form id="contact-form" class="card" hidden novalidate>
+            <h3 id="contact-form-title">Add a contact</h3>
+            <label class="field-label" for="contact-name">Name</label>
+            <input id="contact-name" type="text" maxlength="120" autocomplete="off" />
+            <div id="contact-address-row">
+              <label class="field-label" for="contact-address">Drop address</label>
+              <input id="contact-address" type="text" spellcheck="false" autocomplete="off" placeholder="tips@example.com" />
+              <label class="field-label" for="contact-fp">Fingerprint (optional)</label>
+              <input id="contact-fp" type="text" spellcheck="false" autocomplete="off" placeholder="52 characters, if the owner gave it to you" />
+              <p class="hint">Leave it empty and the app looks the address up now and pins the key it finds.</p>
+            </div>
+            <label class="field-label" for="contact-notes">Notes</label>
+            <textarea id="contact-notes" rows="3"></textarea>
+            <p id="contact-error" class="error inline" hidden></p>
+            <div class="row">
+              <span class="grow"></span>
+              <button id="contact-cancel" type="button">Cancel</button>
+              <button id="contact-save" type="submit" class="primary">Save</button>
+            </div>
+          </form>
+          <ul id="contact-list" class="contact-list"></ul>
+          <p id="contacts-empty" class="hint" hidden>No contacts yet. Save one from a lookup (Tools, Look Up an Address), or add one by hand.</p>
+          <div class="row" id="contacts-io">
+            <button id="contacts-import" type="button">Import</button>
+            <button id="contacts-export" type="button">Export</button>
+            <span id="contacts-note" class="saved-note" role="status" aria-live="polite"></span>
+          </div>
+        </section>
 
         <section class="pane" data-pane="privacy" hidden>
           <h3>Privacy</h3>
@@ -519,6 +690,27 @@
       </div>
     </div>
 
+    <!-- Envelope inspector (spec 14) -->
+    <div id="inspector" class="inspector-back" hidden>
+      <div class="inspector" role="dialog" aria-modal="true" aria-labelledby="insp-title">
+        <header class="insp-head">
+          <h2 id="insp-title">Inspector</h2>
+          <span id="insp-name" class="hint"></span>
+          <span class="grow"></span>
+          <button id="insp-close" type="button" class="primary">Close</button>
+        </header>
+        <div id="insp-tabs" class="insp-tabs" role="tablist" aria-label="Parts"></div>
+        <pre id="insp-text" class="insp-text" tabindex="0" role="tabpanel"></pre>
+        <footer class="insp-foot">
+          <label class="check" id="insp-full-row"><input id="insp-full" type="checkbox" /> Show full bytes</label>
+          <span id="insp-hint" class="hint"></span>
+          <span class="grow"></span>
+          <span id="insp-note" class="saved-note" role="status" aria-live="polite"></span>
+          <button id="insp-copy" type="button">Copy</button>
+        </footer>
+      </div>
+    </div>
+
     <!-- Confirm dialog -->
     <div id="dialog" class="dialog-back" hidden>
       <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-text">
@@ -533,6 +725,8 @@
       </div>
     </div>
 
+    <script src="starchart.js"></script>
+    <script src="qr.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -15,6 +15,14 @@ const ramdisk = require("./ramdisk");
 const cli = require("./cli");
 const { createIndex, terms } = require("./search");
 const inbox = require("./inbox");
+const netReq = require("./net");
+const { createRouter, routedApp, torOn } = require("./route");
+const lookups = require("./lookup");
+const doh = require("./doh");
+const { createContacts, keyAddressFingerprint } = require("./contacts");
+const { checkHealth } = require("./health");
+const inspector = require("./inspect");
+const starChart = require("../renderer/starchart");
 
 app.setName("Nightside Client");
 // For tests: keep the data somewhere else than the real store.
@@ -69,6 +77,15 @@ let ramError = null;
 let locked = false;
 let converting = null; // { what, done, total } while the store converts
 let ackSupported = false;
+// Tor (spec 09): which proxy answered, and how the last request through it went.
+const router = createRouter();
+// Contacts (spec 11): in the vault; in no-trace mode, changes last for the session.
+const contacts = createContacts({ vault, sessionOnly: mode === "memory" });
+// Inspector sources (spec 14): token -> { path } or { bytes } or { keyFile }, session memory only.
+const sources = new Map();
+// Last check per inbox and the last health result (spec 13), session memory only.
+const lastChecks = new Map();
+const healthTrouble = new Map();
 
 const keychain = {
   encrypt: (buf) => safeStorage.encryptString(buf.toString("base64")),
@@ -177,6 +194,16 @@ async function closeStore() {
   if (mode !== "disk") await dropRam();
 }
 
+/**
+ * Without the app lock, an open vault (opened for contacts, spec 11) still
+ * locks on sleep and screen lock (F3).
+ */
+function lockVaultOnly() {
+  if (isProtected() || !vault.isUnlocked()) return;
+  vault.lock();
+  if (win && !win.isDestroyed()) win.webContents.send("vault:locked");
+}
+
 function whenIdle() {
   return new Promise((resolve) => {
     const tick = () => (busyInboxes.size === 0 && !converting ? resolve() : setTimeout(tick, 200));
@@ -192,6 +219,7 @@ function whenIdle() {
 async function lock() {
   if (locked || !isProtected() || converting) return false;
   locked = true;
+  sources.clear();
   app.setBadgeCount(0);
   updateMenu();
   if (win && !win.isDestroyed()) win.webContents.reload();
@@ -259,11 +287,26 @@ function privacyState() {
   };
 }
 
+let menuContext = { message: false };
+
 function updateMenu() {
   const m = Menu.getApplicationMenu();
   const item = m && m.getMenuItemById("lock-now");
   if (item) item.enabled = isProtected() && !locked;
+  const open = !locked && Boolean(store);
+  for (const id of ["lookup", "contacts", "inspect-file", "tor"]) {
+    const it = m && m.getMenuItemById(id);
+    if (it) it.enabled = open;
+  }
+  const tor = m && m.getMenuItemById("tor");
+  if (tor) tor.checked = torOn(cfg.app);
+  const msg = m && m.getMenuItemById("inspect-message");
+  if (msg) msg.enabled = open && menuContext.message;
 }
+
+const sendMenu = (action) => () => {
+  if (win && !win.isDestroyed() && !locked) win.webContents.send("menu", action);
+};
 
 function buildMenu() {
   Menu.setApplicationMenu(
@@ -286,6 +329,20 @@ function buildMenu() {
       },
       { role: "editMenu" },
       { role: "viewMenu" },
+      {
+        label: "Message",
+        submenu: [{ id: "inspect-message", label: "Inspect Message", accelerator: "CmdOrCtrl+I", click: sendMenu("inspect-message") }],
+      },
+      {
+        label: "Tools",
+        submenu: [
+          { id: "lookup", label: "Look Up an Address...", accelerator: "CmdOrCtrl+Shift+L", click: sendMenu("lookup") },
+          { id: "contacts", label: "Contacts", accelerator: "CmdOrCtrl+Shift+K", click: sendMenu("contacts") },
+          { id: "inspect-file", label: "Inspect a File...", accelerator: "CmdOrCtrl+Shift+O", click: sendMenu("inspect-file") },
+          { type: "separator" },
+          { id: "tor", label: "Route Through Tor", type: "checkbox", checked: torOn(cfg.app), click: (item) => setTor(item.checked) },
+        ],
+      },
       { role: "windowMenu" },
     ]),
   );
@@ -337,11 +394,20 @@ function findInbox(id) {
   return cfg.inboxes.find((i) => i.id === id) || null;
 }
 
+/** Whether the newest of the last check and the last health run found something wrong (spec 13). */
+function trouble(id) {
+  const c = lastChecks.get(id);
+  const h = healthTrouble.get(id);
+  if (c && h) return c.at > h.at ? !c.ok : h.problem;
+  if (c) return !c.ok;
+  return Boolean(h && h.problem);
+}
+
 function inboxRows() {
   const all = allSummaries();
   const count = (id) => all.filter((s) => s.inboxId === id && !s.read && !s.archived).length;
   const total = (id) => all.filter((s) => s.inboxId === id).length;
-  const rows = cfg.inboxes.map((i) => ({ id: i.id, name: i.name, unread: count(i.id), total: total(i.id), removed: false }));
+  const rows = cfg.inboxes.map((i) => ({ id: i.id, name: i.name, unread: count(i.id), total: total(i.id), removed: false, trouble: trouble(i.id) }));
   for (const k of store.knownInboxes()) {
     if (!findInbox(k.id) && total(k.id) > 0) rows.push({ id: k.id, name: k.name, unread: count(k.id), total: total(k.id), removed: true });
   }
@@ -349,7 +415,7 @@ function inboxRows() {
 }
 
 function publicState() {
-  const base = { version: app.getVersion(), privacy: privacyState(), startWizard: process.argv.includes(WIZARD_ARG) };
+  const base = { version: app.getVersion(), privacy: privacyState(), startWizard: process.argv.includes(WIZARD_ARG), tor: torState() };
   if (locked || !store) return { ...base, locked: true, firstRun: cfg.inboxes.length === 0 };
   return {
     ...base,
@@ -421,6 +487,53 @@ function noRamError() {
   };
 }
 
+// ---------- route (spec 09) ----------
+
+function torState() {
+  const r = router.state();
+  return {
+    on: torOn(cfg.app),
+    custom: cfg.app.tor.proxy || "",
+    proxy: r.proxy,
+    reachable: r.reachable,
+    checkedAt: r.checkedAt || null,
+    error: r.error,
+  };
+}
+
+function sendTor() {
+  const m = Menu.getApplicationMenu();
+  const item = m && m.getMenuItemById("tor");
+  if (item) item.checked = torOn(cfg.app);
+  if (win && !win.isDestroyed()) win.webContents.send("tor:changed", torState());
+}
+
+const torDownResult = () => ({ ok: false, torDown: true, error: { title: cli.TOR_DOWN_TITLE, detail: cli.TOR_DOWN_DETAIL, raw: "" } });
+
+/**
+ * The settings for the next command line call, routed: { app, route }, or
+ * { error } when Tor is on and no proxy answers (nothing is sent then).
+ */
+async function routing() {
+  try {
+    const r = await router.resolve(cfg.app);
+    return { app: routedApp(cfg.app, r), route: r };
+  } catch (err) {
+    if (err.code !== "TOR_DOWN") throw err;
+    sendTor();
+    return { error: torDownResult() };
+  }
+}
+
+/** Lights or crosses out the onion mark after a request through Tor. */
+function reportRoute(route, result) {
+  if (!route || !route.tor) return;
+  const title = result && result.error ? result.error.title : "";
+  const failed = Boolean(result && !result.ok && (result.torDown || title === cli.TOR_DOWN_TITLE || /could not be reached/.test(title)));
+  router.report(!failed, title);
+  sendTor();
+}
+
 function guardInbox(fn) {
   return async (inboxId, ...rest) => {
     if (isClosed()) return LOCKED;
@@ -431,6 +544,7 @@ function guardInbox(fn) {
     try {
       return await fn(ib, ...rest);
     } catch (err) {
+      if (err && err.code === "TOR_DOWN") return torDownResult();
       return { ok: false, error: { title: "Something went wrong.", detail: "", raw: err && err.message ? err.message : String(err) } };
     } finally {
       busyInboxes.delete(ib.id);
@@ -470,6 +584,163 @@ function openWithPreview(p) {
   return new Promise((resolve) => execFile("/usr/bin/open", ["-a", "Preview", p], (err) => resolve(!err)));
 }
 
+// ---------- phase 3 helpers (specs 09 to 14) ----------
+
+const fail = (title, detail = "") => ({ ok: false, error: { title, detail, raw: "" } });
+
+/** Wraps a handler so a thrown error comes back as a plain message. */
+const safe = (fn) => async (...args) => {
+  try {
+    return await fn(...args);
+  } catch (err) {
+    if (err && err.code === "TOR_DOWN") return torDownResult();
+    return fail(err && err.message ? err.message : String(err));
+  }
+};
+
+const safeFileName = (s) => String(s || "Nightside").replace(/[/\\:*?"<>|]+/g, " ").trim().slice(0, 60) || "Nightside";
+
+/** Turns Tor on or off (spec 09), from the menu or Settings, Network. */
+function setTor(on) {
+  try {
+    cfg = config.setApp(cfg, { ...cfg.app, tor: { always: on, proxy: on ? cfg.app.tor.proxy : "" } });
+  } catch (err) {
+    if (win && !win.isDestroyed()) win.webContents.send("app:error", { title: err.message, detail: "", raw: "" });
+  }
+  router.reset();
+  sendTor();
+  if (torOn(cfg.app) && store && !locked) testTor(null);
+  return { ok: true, tor: torState() };
+}
+
+/**
+ * The Tor test (spec 09): find a proxy that answers the SOCKS greeting, then
+ * ask the command line for a cheap request through it ('inbox --list' on the
+ * selected inbox, or the first drop inbox).
+ */
+async function testTor(inboxId) {
+  router.reset();
+  const routed = await routing();
+  if (routed.error) return torState();
+  const pickable = (i) => i && i.source === "drop" && fs.existsSync(i.keyFile) && !busyInboxes.has(i.id);
+  const chosen = findInbox(inboxId);
+  const ib = pickable(chosen) ? chosen : cfg.inboxes.find(pickable);
+  if (!ib || !store) {
+    // No drop to ask: the proxy answering is the whole test.
+    router.report(true, "");
+    sendTor();
+    return torState();
+  }
+  busyInboxes.add(ib.id);
+  try {
+    reportRoute(routed.route, await inbox.listWaiting(store, routed.app, ib));
+  } finally {
+    busyInboxes.delete(ib.id);
+  }
+  return torState();
+}
+
+function newSource(src) {
+  const token = crypto.randomUUID();
+  sources.set(token, src);
+  if (sources.size > 50) sources.delete(sources.keys().next().value);
+  return token;
+}
+
+/** Runs 'nightside inspect' on a source (spec 14) and sorts the output into tabs. */
+async function runInspect(token, full) {
+  const src = sources.get(token);
+  const args = ["inspect", src.path || "-"];
+  if (src.as) args.push("--as", src.as);
+  if (full) args.push("--full");
+  const r = await cli.run(args, { stdin: src.bytes, timeoutMs: 120000 });
+  if (r.code !== 0) {
+    return {
+      ok: false,
+      error: { title: "The inspector cannot read this file.", detail: "It is not a Nightside sealed message, armor block, descriptor, header, manifest or key file.", raw: r.error || "" },
+    };
+  }
+  return { ok: true, token, name: src.name, tabs: inspector.tabsFor(r.stdout), canFull: true, full };
+}
+
+/**
+ * Looks up an address (spec 10) through the route of spec 09. A verified
+ * descriptor is kept in memory under a token, for the inspector.
+ */
+async function doLookup(address, dohOverride) {
+  const routed = await routing();
+  const route = routed.error ? { tor: true, proxy: null } : routed.route;
+  const r = await lookups.lookup(address, {
+    route,
+    doh: dohOverride || cfg.app.doh,
+    fetch: netReq.fetchBytes,
+    inspect: (bytes) => cli.run(["inspect", "-", "--as", "descriptor"], { stdin: bytes, timeoutMs: 30000 }),
+    insecureLoopback: process.env.NIGHTSIDE_CLIENT_INSECURE_LOOPBACK === "1",
+    torDownTitle: cli.TOR_DOWN_TITLE,
+  });
+  if (route.tor && !routed.error) {
+    const unreachable = !r.ok && (r.torDown || r.step === "fetch" || r.step === "dns");
+    reportRoute(route, unreachable ? { ok: false, error: { title: "could not be reached" } } : { ok: true });
+  }
+  if (r.torDown) r.error.detail = cli.TOR_DOWN_DETAIL;
+  if (r.ok) {
+    r.token = newSource({ bytes: r.bytes, as: "descriptor", name: `Descriptor of ${r.address}` });
+    delete r.bytes;
+  }
+  return r;
+}
+
+const publicContact = (c) => c && { id: c.id, name: c.name, address: c.address, fingerprint: c.fingerprint, notes: c.notes, addedAt: c.addedAt, lastUsedAt: c.lastUsedAt, history: c.history || [] };
+
+function contactsState() {
+  const readable = contacts.readable();
+  return { readable, sessionOnly: contacts.sessionOnly, vault: vault.exists(), open: vault.isUnlocked(), list: readable ? contacts.list().map(publicContact) : [] };
+}
+
+/** Whether a looked-up address is a saved contact, and whether its key matches the pin. */
+function contactMatch(r) {
+  let m = contacts.check(r.input, r.fingerprint);
+  if (m.status === "none") m = contacts.check(r.address, r.fingerprint);
+  if (m.status === "match") contacts.touch(m.contact.id);
+  return { status: m.status, contact: publicContact(m.contact) };
+}
+
+/** The fingerprint card of an inbox (spec 12): fingerprint and key address. */
+async function shareInfo(ib) {
+  const key = await inbox.keyFingerprint(ib.keyFile);
+  if (!key.ok) return key;
+  const out = { ok: true, name: ib.name, fingerprint: key.fingerprint, keyAddress: null, host: null, note: "" };
+  if (ib.source === "folder") {
+    out.note = "This inbox reads a folder, so it has no web address to share. The star chart and the fingerprint still let people check your key.";
+    return out;
+  }
+  let addr;
+  try {
+    addr = lookups.parseAddress(ib.dropUrl);
+  } catch {
+    return out;
+  }
+  if (addr.kind === "url") out.host = new URL(addr.url).hostname.replace(/^\[|\]$/g, "");
+  else if (addr.kind === "key") out.host = addr.host;
+  else {
+    // A name address: its DNS record says where the drop is.
+    const routed = await routing();
+    if (routed.error) {
+      out.note = cli.TOR_DOWN_TITLE;
+      return out;
+    }
+    try {
+      const rec = await doh.lookupName(addr.address, cfg.app.doh, routed.route, netReq.fetchBytes);
+      out.host = new URL(routed.route.tor && rec.o ? rec.o : rec.d || rec.o).hostname;
+    } catch (err) {
+      out.note = `The key address needs the drop's host, from the DNS record of ${addr.address}, and the lookup failed: ${err.message}`;
+      return out;
+    }
+  }
+  if (out.host) out.keyAddress = `ns1:${key.fingerprint}@${out.host.toLowerCase()}`;
+  return out;
+}
+
 // ---------- IPC ----------
 
 // Last time the person used this app's window (spec 06, decision 6).
@@ -490,7 +761,11 @@ function registerIpc() {
     }
     // The wizard may pass a DNS server that is not saved yet.
     const doh = overrides && /^https:\/\//i.test(String(overrides.doh || "")) ? String(overrides.doh) : cfg.app.doh;
-    return inbox.verifyInbox({ ...cfg.app, doh }, ib);
+    const routed = await routing();
+    if (routed.error) return { ...routed.error, step: "source" };
+    const r = await inbox.verifyInbox({ ...routed.app, doh }, ib);
+    reportRoute(routed.route, r);
+    return r;
   });
 
   ipcMain.handle("inbox:save", open(async (_e, input) => {
@@ -528,13 +803,279 @@ function registerIpc() {
   }));
 
 
+  // Network settings: the DNS over HTTPS server, and Tor (spec 09). Turning
+  // Tor off clears its custom address, so off really means off.
   ipcMain.handle("app:setNetwork", (_e, input) => {
     try {
-      cfg = config.setApp(cfg, { ...cfg.app, doh: input.doh, tor: { ...cfg.app.tor, proxy: input.torProxy } });
+      const i = input || {};
+      const on = i.torOn === undefined ? torOn(cfg.app) : Boolean(i.torOn);
+      const proxy = on ? String(i.torProxy === undefined ? cfg.app.tor.proxy : i.torProxy).trim() : "";
+      const doh = i.doh === undefined ? cfg.app.doh : i.doh;
+      const changed = on !== torOn(cfg.app) || proxy !== cfg.app.tor.proxy;
+      cfg = config.setApp(cfg, { ...cfg.app, doh, tor: { always: on, proxy } });
+      if (changed) {
+        router.reset();
+        sendTor();
+      }
       return { ok: true, state: publicState() };
     } catch (err) {
       return { ok: false, error: { title: err.message, detail: "", raw: "" } };
     }
+  });
+
+  ipcMain.handle("tor:state", () => torState());
+  ipcMain.handle("tor:set", (_e, on) => setTor(Boolean(on)));
+  ipcMain.handle("tor:check", open((_e, inboxId) => testTor(inboxId ? String(inboxId) : null), null));
+
+  // ---------- address lookup (spec 10) ----------
+
+  ipcMain.handle(
+    "lookup:run",
+    open(async (_e, address, dohOverride) => {
+      const override = /^https:\/\//i.test(String(dohOverride || "")) ? String(dohOverride) : "";
+      const r = await doLookup(String(address || "").slice(0, 600), override);
+      if (r.ok) r.contact = contactMatch(r);
+      return r;
+    }),
+  );
+
+  // ---------- contacts (spec 11) ----------
+
+  ipcMain.handle("contacts:state", open(() => contactsState()));
+  ipcMain.handle(
+    "contacts:create",
+    open(
+      safe(async (_e, input) => {
+        if (mode === "memory") return fail("In no-trace mode nothing is saved, so contacts last for this session.");
+        if (vault.exists()) return fail("A passphrase is already set. Enter it to open your contacts.");
+        const p = String((input && input.passphrase) || "");
+        if (p.length < MIN_PASSPHRASE) return fail(`Use a passphrase of at least ${MIN_PASSPHRASE} characters.`, "A few ordinary words in a row are easy to remember and hard to guess.");
+        if (p !== String((input && input.confirm) || "")) return fail("The two passphrases are not the same.", "Type the same passphrase in both fields.");
+        await vault.create(p);
+        return { ok: true, contacts: contactsState() };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:unlock",
+    open(
+      safe(async (_e, passphrase) => {
+        if (!vault.exists()) return fail("No passphrase is set yet.");
+        if (!vault.isUnlocked()) {
+          const bad = await tryPassphrase(() => vault.unlock(String(passphrase || "")));
+          if (bad) return bad;
+        }
+        return { ok: true, contacts: contactsState() };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:add",
+    open(
+      safe(async (_e, input) => {
+        const i = input || {};
+        const address = String(i.address || "").trim();
+        let fingerprint = String(i.fingerprint || "").replace(/\s+/g, "").toLowerCase();
+        let found = null;
+        // A key address carries its own pin.
+        if (!fingerprint) fingerprint = keyAddressFingerprint(address) || "";
+        if (!fingerprint) {
+          // Trust on first use: the first lookup pins (decision 1).
+          const r = await doLookup(address, "");
+          if (!r.ok) return { ok: false, error: { title: `${r.error.title}`, detail: `${r.error.detail ? `${r.error.detail} ` : ""}You can also type the fingerprint the owner gave you.`, raw: "" } };
+          fingerprint = r.fingerprint;
+          found = r;
+        }
+        const c = contacts.add({ name: i.name, address: found ? found.address : address, fingerprint, notes: i.notes });
+        return { ok: true, contact: c, contacts: contactsState() };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:update",
+    open(
+      safe((_e, id, input) => {
+        contacts.update(String(id), { name: input && input.name, notes: input && input.notes });
+        return { ok: true, contacts: contactsState() };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:remove",
+    open(
+      safe((_e, id) => {
+        contacts.remove(String(id));
+        return { ok: true, contacts: contactsState() };
+      }),
+    ),
+  );
+  // Accept new key: only ever on the person's choice, after the warning (decision 2).
+  ipcMain.handle(
+    "contacts:accept",
+    open(
+      safe((_e, id, fingerprint) => {
+        const c = contacts.acceptKey(String(id), String(fingerprint || ""));
+        return { ok: true, contact: c, contacts: contactsState() };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:export",
+    open(
+      safe(async () => {
+        const data = contacts.exportList();
+        const r = await dialog.showSaveDialog(win, { title: "Export contacts", defaultPath: path.join(os.homedir(), "Desktop", "nightside-contacts.json"), buttonLabel: "Export" });
+        if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
+        fs.writeFileSync(r.filePath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+        return { ok: true, count: data.contacts.length };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "contacts:import",
+    open(
+      safe(async () => {
+        const r = await dialog.showOpenDialog(win, { title: "Import contacts", properties: ["openFile"], filters: [{ name: "Contacts", extensions: ["json"] }] });
+        if (r.canceled || !r.filePaths[0]) return { ok: false, cancelled: true };
+        const st = fs.statSync(r.filePaths[0]);
+        if (st.size > 2 * 1024 * 1024) return fail("This file is too large to be a contacts file.");
+        let doc;
+        try {
+          doc = JSON.parse(fs.readFileSync(r.filePaths[0], "utf8"));
+        } catch {
+          return fail("This file is not a Nightside contacts file.");
+        }
+        const result = contacts.importList(doc);
+        return { ok: true, result, contacts: contactsState() };
+      }),
+    ),
+  );
+
+  // ---------- fingerprint card (spec 12) ----------
+
+  ipcMain.handle(
+    "share:card",
+    open(
+      safe(async (_e, inboxId) => {
+        const ib = findInbox(String(inboxId));
+        if (!ib) return fail("This inbox no longer exists.");
+        return shareInfo(ib);
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "share:saveSvg",
+    open(
+      safe(async (_e, inboxId) => {
+        const ib = findInbox(String(inboxId));
+        if (!ib) return fail("This inbox no longer exists.");
+        const key = await inbox.keyFingerprint(ib.keyFile);
+        if (!key.ok) return key;
+        const r = await dialog.showSaveDialog(win, { title: "Save star chart", defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(ib.name)} star chart.svg`), buttonLabel: "Save" });
+        if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
+        fs.writeFileSync(r.filePath, starChart.toSvg(key.fingerprint), { mode: 0o644 });
+        return { ok: true };
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "share:savePng",
+    open(
+      safe(async (_e, inboxId, rect) => {
+        const ib = findInbox(String(inboxId));
+        if (!ib) return fail("This inbox no longer exists.");
+        const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+        const box = { x: n(rect && rect.x), y: n(rect && rect.y), width: n(rect && rect.width), height: n(rect && rect.height) };
+        if (box.width < 50 || box.height < 50) return fail("The card could not be captured.");
+        const img = await win.webContents.capturePage(box);
+        const r = await dialog.showSaveDialog(win, { title: "Save card", defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(ib.name)} fingerprint card.png`), buttonLabel: "Save" });
+        if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
+        fs.writeFileSync(r.filePath, img.toPNG(), { mode: 0o644 });
+        return { ok: true };
+      }),
+    ),
+  );
+
+  // ---------- drop health (spec 13) ----------
+
+  ipcMain.handle("health:run", (_e, inboxId) =>
+    guardInbox(async (ib) => {
+      const routed = await routing();
+      const appRouted = routed.error ? routedApp(cfg.app, { tor: true, proxy: null }) : routed.app;
+      const h = await checkHealth(appRouted, ib, {
+        run: cli.run,
+        routeArgs: (a) => cli.routeArgs(a, { via: "auto" }),
+        testArgs: cli.testArgs,
+        lookup: (addr) => doLookup(addr, ""),
+        keyFingerprint: inbox.keyFingerprint,
+        storedIds: (id) => store.storedIds(id),
+        tor: torOn(cfg.app),
+        friendly: cli.friendly,
+      });
+      if (routed.route && routed.route.tor) reportRoute(routed.route, { ok: h.addresses.some((a) => a.ok) });
+      healthTrouble.set(ib.id, { at: h.checkedAt, problem: h.problem });
+      return { ok: true, health: h, lastCheck: lastChecks.get(ib.id) || null, rows: inboxRows() };
+    })(inboxId),
+  );
+
+  // ---------- envelope inspector (spec 14) ----------
+
+  ipcMain.handle("inspect:open", open(safe((_e, token, full) => (sources.has(String(token)) ? runInspect(String(token), Boolean(full)) : fail("This is no longer available.")))));
+  ipcMain.handle(
+    "inspect:pick",
+    open(
+      safe(async () => {
+        const r = await dialog.showOpenDialog(win, { title: "Inspect a file", message: "Choose a sealed message, armor block, descriptor or key file.", buttonLabel: "Inspect", properties: ["openFile", "showHiddenFiles"] });
+        if (r.canceled || !r.filePaths[0]) return { ok: false, cancelled: true };
+        return runInspect(newSource({ path: r.filePaths[0], name: path.basename(r.filePaths[0]) }), false);
+      }),
+    ),
+  );
+  // A file dropped onto the window: the preload hands over its path; the
+  // page itself never names one (F5).
+  ipcMain.handle(
+    "inspect:dropped",
+    open(
+      safe(async (_e, p) => {
+        const file = String(p || "");
+        const st = path.isAbsolute(file) ? fs.statSync(file, { throwIfNoEntry: false }) : null;
+        if (!st || !st.isFile()) return fail("Only files can be inspected.");
+        return runInspect(newSource({ path: file, name: path.basename(file) }), false);
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "inspect:key",
+    open(
+      safe(async (_e, inboxId) => {
+        const ib = findInbox(String(inboxId));
+        if (!ib) return fail("This inbox no longer exists.");
+        return runInspect(newSource({ path: ib.keyFile, as: "key", name: `Key file of ${ib.name}` }), false);
+      }),
+    ),
+  );
+  ipcMain.handle(
+    "inspect:message",
+    open(
+      safe((_e, inboxId, id, full) => {
+        const manifest = store.rawFile(String(inboxId), String(id), "manifest.txt");
+        const replyTo = store.rawFile(String(inboxId), String(id), "reply-to");
+        const tabs = [];
+        tabs.push({
+          id: "manifest",
+          title: "Manifest",
+          text: manifest ? manifest.toString("utf8").replace(/\s+$/, "") : "No manifest was kept for this message.",
+        });
+        const facts = replyTo ? inspector.replyFacts(replyTo.toString("utf8"), Boolean(full)) : null;
+        if (facts) tabs.push({ id: "header", title: "Header", text: facts });
+        return { ok: true, name: "Stored message", tabs, canFull: Boolean(facts), stored: true };
+      }),
+    ),
+  );
+
+  ipcMain.on("menu:context", (_e, ctx) => {
+    menuContext = { message: Boolean(ctx && ctx.message) };
+    updateMenu();
   });
 
   ipcMain.handle("pick:key", async () => {
@@ -623,9 +1164,16 @@ function registerIpc() {
     open(async (_e, inboxId) => {
       const ids = inboxId ? [String(inboxId)] : cfg.inboxes.map((i) => i.id);
       if (mode !== "disk" && !ram) return { results: ids.map((id) => ({ inboxId: id, name: (findInbox(id) || {}).name || "", added: [], ...noRamError() })), rows: inboxRows() };
+      const routed = await routing();
+      if (routed.error) {
+        for (const id of ids) lastChecks.set(id, { at: new Date().toISOString(), ok: false, added: 0, error: routed.error.error.title });
+        return { results: ids.map((id) => ({ inboxId: id, name: (findInbox(id) || {}).name || "", added: [], ...routed.error })), rows: inboxRows() };
+      }
       const results = [];
       for (const id of ids) {
-        const r = await guardInbox((ib) => inbox.checkInbox(store, cfg.app, asChecked(ib)))(id);
+        const r = await guardInbox((ib) => inbox.checkInbox(store, routed.app, asChecked(ib)))(id);
+        reportRoute(routed.route, r);
+        lastChecks.set(id, { at: new Date().toISOString(), ok: Boolean(r.ok), added: (r.added || []).length, error: r.ok ? "" : (r.error && r.error.title) || "" });
         results.push({ inboxId: id, name: (findInbox(id) || {}).name || "", ...r });
         if (isClosed()) break;
         invalidate();
@@ -636,13 +1184,24 @@ function registerIpc() {
     }, { results: [], rows: [] }),
   );
 
-  ipcMain.handle("messages:waiting", (_e, inboxId) => guardInbox((ib) => inbox.listWaiting(store, cfg.app, ib))(inboxId));
+  ipcMain.handle("messages:waiting", (_e, inboxId) =>
+    guardInbox(async (ib) => {
+      const routed = await routing();
+      if (routed.error) return routed.error;
+      const r = await inbox.listWaiting(store, routed.app, ib);
+      reportRoute(routed.route, r);
+      return r;
+    })(inboxId),
+  );
 
   ipcMain.handle("messages:reply", (_e, inboxId, id, text, tokens) =>
     guardInbox(async (ib) => {
       const files = (Array.isArray(tokens) ? tokens : []).map((t) => picked.get(String(t))).filter(Boolean);
       if (mode !== "disk" && !ram) return noRamError();
-      const r = await inbox.sendReply(store, cfg.app, ib, String(id), String(text || ""), files);
+      const routed = await routing();
+      if (routed.error) return routed.error;
+      const r = await inbox.sendReply(store, routed.app, ib, String(id), String(text || ""), files);
+      reportRoute(routed.route, r);
       invalidate();
       return r;
     })(inboxId),
@@ -651,7 +1210,10 @@ function registerIpc() {
   // Burn after reading (spec 08).
   ipcMain.handle("messages:burn", (_e, inboxId, id) =>
     guardInbox(async (ib) => {
-      const r = await inbox.burnMessage(store, cfg.app, asChecked(ib), String(id));
+      // Burning on this Mac never waits for Tor: with Tor down, a drop
+      // acknowledgement waits as pending (spec 08).
+      const routed = await routing();
+      const r = await inbox.burnMessage(store, routed.error ? routedApp(cfg.app, { tor: true, proxy: null }) : routed.app, asChecked(ib), String(id));
       invalidate();
       updateBadge();
       return { ...r, rows: inboxRows() };
@@ -696,7 +1258,8 @@ function registerIpc() {
   );
 
   ipcMain.handle("clipboard:write", (_e, text) => {
-    clipboard.writeText(String(text || "").slice(0, 4096));
+    // Up to 2 MiB: the inspector copies whole command line printouts (spec 14).
+    clipboard.writeText(String(text || "").slice(0, 2 * 1024 * 1024));
     return true;
   });
   ipcMain.handle("app:openDocs", () => shell.openExternal(DOCS_URL));
@@ -731,8 +1294,6 @@ function registerIpc() {
     }
     return finishUnlock();
   });
-
-  const fail = (title, detail = "") => ({ ok: false, error: { title, detail, raw: "" } });
 
   /** Makes the vault, or unlocks it, so a privacy setting can use it. */
   async function readyVault(passphrase, confirm) {
@@ -858,8 +1419,14 @@ app.whenReady().then(async () => {
   registerIpc();
   buildMenu();
   // Locks on sleep, on screen lock (spec 06) and after the idle time.
-  powerMonitor.on("suspend", () => lock());
-  powerMonitor.on("lock-screen", () => lock());
+  powerMonitor.on("suspend", () => {
+    lockVaultOnly();
+    lock();
+  });
+  powerMonitor.on("lock-screen", () => {
+    lockVaultOnly();
+    lock();
+  });
   // Idle means away from this app: no click, key or scroll in its window for
   // the chosen time, even while the Mac is busy with other apps. The Mac
   // being idle counts too.

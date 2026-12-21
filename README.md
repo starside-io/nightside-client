@@ -79,7 +79,10 @@ Per inbox, every option of `nightside inbox` and `nightside reply`:
 - **Checking**: check when the app opens, and every N minutes (0 for never, at least 5).
 
 For the whole app, under Network: a DNS over HTTPS server for name addresses (`--doh`) and
-a Tor proxy (`--tor-proxy`).
+a Tor switch (also in the Tools menu). With Tor on, every command line call gets
+`--tor-proxy` and every request the app makes itself goes through the same SOCKS proxy
+(Tor Browser at 127.0.0.1:9150, then the tor service at 127.0.0.1:9050, then the address
+in settings); when none answers, nothing is sent at all.
 
 A reply can carry attached files (`--file`), picked in a file dialog.
 

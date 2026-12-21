@@ -1,6 +1,6 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const call = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 
@@ -39,4 +39,54 @@ contextBridge.exposeInMainWorld("nightside", {
   setNoTrace: call("privacy:noTrace"),
   // Progress of converting the store: { what, done, total }. No message content.
   onProgress: (fn) => ipcRenderer.on("privacy:progress", (_e, p) => fn({ what: p.what, done: p.done, total: p.total })),
+
+  // Tor (spec 09)
+  torState: call("tor:state"),
+  setTor: call("tor:set"),
+  checkTor: call("tor:check"),
+  onTor: (fn) => ipcRenderer.on("tor:changed", (_e, t) => fn(t)),
+  // Address lookup (spec 10)
+  lookup: call("lookup:run"),
+  // Contacts (spec 11)
+  contacts: call("contacts:state"),
+  createContactsVault: call("contacts:create"),
+  unlockContacts: call("contacts:unlock"),
+  addContact: call("contacts:add"),
+  updateContact: call("contacts:update"),
+  removeContact: call("contacts:remove"),
+  acceptContactKey: call("contacts:accept"),
+  exportContacts: call("contacts:export"),
+  importContacts: call("contacts:import"),
+  onVaultLocked: (fn) => ipcRenderer.on("vault:locked", () => fn()),
+  // Fingerprint card (spec 12)
+  shareCard: call("share:card"),
+  saveCardPng: call("share:savePng"),
+  saveChartSvg: call("share:saveSvg"),
+  // Drop health (spec 13)
+  health: call("health:run"),
+  // Envelope inspector (spec 14)
+  inspectOpen: call("inspect:open"),
+  inspectPick: call("inspect:pick"),
+  inspectKey: call("inspect:key"),
+  inspectMessage: call("inspect:message"),
+  // Files dropped onto the window are inspected. The path goes from here to
+  // the main process; the page only gets the result.
+  onDropInspect: (fn) => {
+    dropHandler = fn;
+  },
+  // Menu
+  onMenu: (fn) => ipcRenderer.on("menu", (_e, action) => fn(String(action))),
+  setMenuContext: (ctx) => ipcRenderer.send("menu:context", { message: Boolean(ctx && ctx.message) }),
+  onAppError: (fn) => ipcRenderer.on("app:error", (_e, e) => fn({ title: String(e.title || ""), detail: String(e.detail || ""), raw: "" })),
+});
+
+let dropHandler = null;
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (!file || !dropHandler) return;
+  const p = webUtils.getPathForFile(file);
+  if (!p) return;
+  ipcRenderer.invoke("inspect:dropped", p).then((r) => dropHandler(r));
 });
