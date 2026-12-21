@@ -28,6 +28,22 @@ Needs: 00 (F3 vault), 10.
 
 1. Trust on first use; the first lookup pins.
 2. A change never auto-accepts, even if the new descriptor verifies.
+3. In no-trace mode (07) contacts are read from the vault when it is open, and additions and
+   changes last for the session: the vault file is not written. Without a vault, session
+   contacts need no passphrase.
+4. Without the app lock, the contacts page asks for the passphrase the first time it is opened
+   in a session, or to choose one, which creates the vault. That vault locks again on sleep,
+   screen lock and quit. With the lock on, unlocking the app opens the contacts too.
+5. "Last used" is the last lookup that matched the pin, until compose (15) sends to contacts.
+6. Adding by hand pins the fingerprint the person typed, or the one in a key address; otherwise
+   the address is looked up and the key found is pinned (decision 1).
+7. Import never changes a saved pin: an address saved with another key is listed as not
+   imported, with the advice to look it up. The file is
+   `{"nightsideContacts": 1, "contacts": [{"name", "address", "fingerprint"}]}`; a bare list is
+   also read.
+8. The warning, with Cancel (default), Check another way and Accept new key, shows in the lookup
+   panel. Suggestions while typing and `--fingerprint PINNED` come with compose (15).
+9. The page is in Settings, Contacts, and in Tools, Contacts (Cmd+Shift+K).
 
 ## Done when
 

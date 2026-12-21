@@ -33,6 +33,7 @@ function errorLine(stderr, fallback) {
 function friendly(raw) {
   const r = String(raw || "");
   const table = [
+    [/cannot connect to the tor proxy|tor is not running/i, TOR_DOWN_TITLE, TOR_DOWN_DETAIL],
     [/cannot authenticate at that drop|not this key file's owner key/i, "This key file does not belong to this drop.", "Check that you picked the key file made for this drop. Each drop has its own key."],
     [/cannot reach|connection refused|timed out|network is unreachable|dns error|failed to lookup/i, "The drop could not be reached.", "Check your internet connection and the address. If you use Tor, check that it is running."],
     [/is a name address.*--doh/i, "This address needs a DNS over HTTPS server.", "Addresses like contact@example.com are looked up through DNS. Set a DNS over HTTPS server under Settings, Network, or use the drop's https address instead."],
@@ -48,17 +49,36 @@ function friendly(raw) {
   return { title: "Something went wrong.", detail: "The command line reported the error below.", raw: r };
 }
 
-/** Route options shared by every command that talks to a drop. */
+const TOR_DOWN_TITLE = "Tor is not running. Start Tor Browser or the tor service, then try again.";
+const TOR_DOWN_DETAIL = "Tor is turned on, so nothing is sent until Tor answers. You can turn it off under Settings, Network.";
+
+function torDownError() {
+  const e = new Error(TOR_DOWN_TITLE);
+  e.code = "TOR_DOWN";
+  return e;
+}
+
+/**
+ * Route options shared by every command that talks to a drop (spec 09).
+ * With Tor on, every call gets --tor-proxy, and --via onion when the inbox
+ * asks for onion addresses only; with Tor on and no proxy found, this throws
+ * and nothing runs (fail closed).
+ */
 function routeArgs(app, inbox) {
   const args = [];
   if (app && app.doh) args.push("--doh", app.doh);
-  if (app && app.tor && app.tor.proxy) args.push("--tor-proxy", app.tor.proxy);
+  const tor = Boolean(app && app.tor && (app.tor.always || app.tor.proxy));
+  if (tor) {
+    if (!app.tor.proxy) throw torDownError();
+    args.push("--tor-proxy", app.tor.proxy);
+  }
   if (inbox && inbox.via && inbox.via !== "auto") args.push("--via", inbox.via);
   return args;
 }
 
-/** Extra arguments for a local test drop without TLS, only when asked for. */
-function testArgs(dropUrl) {
+/** Extra arguments for a local test drop without TLS, only when asked for, and never with Tor. */
+function testArgs(dropUrl, app) {
+  if (app && app.tor && (app.tor.always || app.tor.proxy)) return [];
   if (process.env.NIGHTSIDE_CLIENT_INSECURE_LOOPBACK === "1" && isLoopback(dropUrl)) return ["--insecure-plain-http-loopback"];
   return [];
 }
@@ -83,7 +103,7 @@ function run(args, opts = {}) {
         });
       },
     );
-    if (opts.stdin !== undefined) child.stdin.end(String(opts.stdin));
+    if (opts.stdin !== undefined) child.stdin.end(Buffer.isBuffer(opts.stdin) ? opts.stdin : String(opts.stdin));
     else child.stdin.end();
   });
 }
@@ -103,4 +123,4 @@ async function supportsAck() {
   return ackSupport;
 }
 
-module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs, supportsAck };
+module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs, supportsAck, torDownError, TOR_DOWN_TITLE, TOR_DOWN_DETAIL };

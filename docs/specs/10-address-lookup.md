@@ -32,6 +32,21 @@ Needs: 00, 09.
    through the CLI.
 2. Without DNSSEC, whoever controls the DNS answer controls which key it names. The result says
    "Found through DNS" and suggests checking the fingerprint another way for sensitive use.
+3. The descriptor goes to `nightside inspect - --as descriptor` on standard input instead of a
+   file in `scratchDir()`, so nothing is written in any storage mode. The bytes stay in memory
+   under a token, for the inspector (14), until the app locks.
+4. The panel is its own page, opened from Tools, Look Up an Address (Cmd+Shift+L) and from a
+   contact's Look up. The field on the compose screen comes with 15. In the add inbox wizard the
+   check step shows the owner's star chart and, for a drop, the facts of this lookup.
+5. A name address with no DNS server set shows the Quad9 and Mullvad choices in the panel.
+   "Use it from now on" (on by default) saves the server under Settings, Network.
+6. Next to "Found through DNS" the result says whether the answer was checked with DNSSEC (the
+   AD bit of the answer). A server failure (SERVFAIL) is refused as a possible DNSSEC failure.
+7. A drop gives receipts when one of its profiles takes replies (tip, contact and agent in the
+   protocol's profile table). A profile's time to live is the descriptor's own, else the
+   table's default.
+8. A drop URL's descriptor is fetched from `/.well-known/nightside` on the URL's origin. Plain
+   http is used only for onion hosts, and only through Tor.
 
 ## Done when
 

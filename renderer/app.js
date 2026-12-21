@@ -176,10 +176,11 @@ function confirmDialog({ title, text, ok, danger, extra }) {
 // ---------- views ----------
 
 function showView(name) {
-  for (const v of ["lock", "welcome", "wizard", "inbox", "settings"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["lock", "welcome", "wizard", "inbox", "settings", "lookup"]) $(`view-${v}`).hidden = v !== name;
   $("bar-actions").hidden = name === "welcome" || name === "wizard" || name === "lock";
   $("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
   if (name !== "inbox") showError(null);
+  api.setMenuContext({ message: name === "inbox" && Boolean(current) });
 }
 
 // ---------- inbox switcher ----------
@@ -191,12 +192,20 @@ function renderRows() {
   const live = rows.filter((r) => !r.removed);
   if (scope.inboxId && !rows.some((r) => r.id === scope.inboxId)) scope.inboxId = null;
   if (!scope.inboxId && live.length === 1 && rows.length === 1) scope.inboxId = live[0].id;
-  const add = (id, name, unread, cls) => {
+  const add = (id, name, unread, cls, trouble) => {
     const li = el("li");
     const b = el("button", `inbox-row ${cls || ""}`);
     b.type = "button";
     b.setAttribute("aria-current", String(scope.inboxId === id));
     b.append(el("span", "inbox-name", name));
+    // A small dot when the last check or health run found something wrong (spec 13).
+    if (trouble) {
+      const dot = el("span", "trouble-dot");
+      dot.title = "Something is wrong with this drop. See Settings, Inboxes, Health.";
+      dot.setAttribute("aria-label", "Needs attention");
+      dot.setAttribute("role", "img");
+      b.append(dot);
+    }
     if (unread) b.append(el("span", "inbox-count", String(unread)));
     b.addEventListener("click", () => {
       scope.inboxId = id;
@@ -208,7 +217,7 @@ function renderRows() {
     ul.append(li);
   };
   if (rows.length > 1) add(null, "All inboxes", rows.reduce((n, r) => n + r.unread, 0), "all");
-  for (const r of rows) add(r.id, r.removed ? `${r.name} (removed)` : r.name, r.unread, r.removed ? "removed" : "");
+  for (const r of rows) add(r.id, r.removed ? `${r.name} (removed)` : r.name, r.unread, r.removed ? "removed" : "", Boolean(r.trouble));
 }
 
 // ---------- list ----------
@@ -330,6 +339,7 @@ async function renderDetail() {
     $("placeholder").hidden = true;
     $("multi-title").textContent = `${refs.length} messages selected`;
     current = null;
+    api.setMenuContext({ message: false });
     return;
   }
   if (refs.length === 0) {
@@ -337,11 +347,13 @@ async function renderDetail() {
     $("placeholder").hidden = false;
     $("placeholder-text").textContent = items.length ? "Select a message to read it." : scope.query ? "Nothing matches your search." : "Waiting for the first message.";
     current = null;
+    api.setMenuContext({ message: false });
     return;
   }
   const { inboxId, id } = splitRef(refs[0]);
   const m = await api.get(inboxId, id);
   current = m;
+  api.setMenuContext({ message: Boolean(m) });
   if (!m) {
     $("message").hidden = true;
     $("placeholder").hidden = false;
@@ -630,8 +642,19 @@ async function sendReply(e) {
 function schedule() {
   for (const t of timers.values()) clearInterval(t);
   timers.clear();
+  nextAuto.clear();
   for (const ib of st.inboxes) {
-    if (ib.autoCheckMinutes > 0) timers.set(ib.id, setInterval(() => check(ib.id, true), ib.autoCheckMinutes * 60 * 1000));
+    if (ib.autoCheckMinutes > 0) {
+      const ms = ib.autoCheckMinutes * 60 * 1000;
+      nextAuto.set(ib.id, Date.now() + ms);
+      timers.set(
+        ib.id,
+        setInterval(() => {
+          nextAuto.set(ib.id, Date.now() + ms);
+          check(ib.id, true);
+        }, ms),
+      );
+    }
   }
 }
 
@@ -789,7 +812,10 @@ async function runCheck() {
           : r.waiting === 1
             ? "The drop answered. One message is waiting for you."
             : `The drop answered. ${r.waiting} messages are waiting for you.`;
-    $("wiz-fingerprint").textContent = r.fingerprint.match(/.{1,4}/g).join(" ");
+    $("wiz-fingerprint").textContent = groups(r.fingerprint);
+    $("wiz-chart").replaceChildren(window.NightsideStarChart.element(r.fingerprint));
+    $("wiz-drop-facts").hidden = true;
+    if (wz.data.source === "drop") wizardFacts(wz.data.dropUrl, r.fingerprint);
     $("wiz-check-lead").textContent = "Everything checks out.";
     wz.verified = r;
     $("wiz-next").disabled = false;
@@ -887,7 +913,8 @@ function showKey(info) {
 let editing = null; // inbox being edited
 
 function showPane(name) {
-  const menu = name === "edit" ? "inboxes" : name;
+  const menu = name === "edit" || name === "share" || name === "health" ? "inboxes" : name;
+  if (name === "contacts") loadContacts();
   for (const b of document.querySelectorAll("#settings-menu button")) {
     if (b.dataset.section === menu) b.setAttribute("aria-current", "true");
     else b.removeAttribute("aria-current");
@@ -901,6 +928,7 @@ async function openSettings(pane) {
   $("net-doh").value = st.app.doh || "";
   $("net-tor").value = st.app.tor.proxy || "";
   paintNetDoh();
+  paintTor(st.tor);
   $("net-error").hidden = true;
   $("net-note").textContent = "";
   const pm = st.privacy.mode;
@@ -932,10 +960,17 @@ function renderInboxCards() {
       el("span", "hint", ib.source === "drop" ? ib.dropUrl : ib.folder),
       el("span", "hint", `Key: ${ib.keyFile.split("/").pop()}  \u00b7  ${ib.afterRead === "keep" ? "kept on the drop" : "deleted from the drop after reading"}`),
     );
-    const edit = el("button", "", "Edit");
-    edit.type = "button";
-    edit.addEventListener("click", () => openEdit(ib));
-    li.append(text, edit);
+    const actions = el("div", "card-actions");
+    const btn = (label, fn) => {
+      const b = el("button", "", label);
+      b.type = "button";
+      b.addEventListener("click", fn);
+      actions.append(b);
+    };
+    btn("Share", () => openShare(ib));
+    btn("Health", () => openHealth(ib));
+    btn("Edit", () => openEdit(ib));
+    li.append(text, actions);
     ul.append(li);
   }
   const removed = (st.rows || []).filter((r) => r.removed);
@@ -1085,7 +1120,7 @@ async function removeEditing() {
 
 async function saveNetwork(e) {
   e.preventDefault();
-  const r = await api.setNetwork({ doh: $("net-doh").value, torProxy: $("net-tor").value });
+  const r = await api.setNetwork({ doh: $("net-doh").value, torOn: $("net-tor-on").checked, torProxy: $("net-tor").value });
   if (!r.ok) {
     $("net-error").textContent = r.error.title;
     $("net-error").hidden = false;
@@ -1094,6 +1129,7 @@ async function saveNetwork(e) {
   st = r.state;
   $("net-error").hidden = true;
   $("net-note").textContent = "Saved";
+  paintTor(st.tor);
 }
 
 // ---------- privacy (specs 05, 06, 07) ----------
@@ -1592,7 +1628,12 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
   if (e.key === "Escape") {
     if (!$("dialog").hidden) return;
-    if (!$("lightbox").hidden) closeLightbox();
+    if (!$("inspector").hidden) closeInspector();
+    else if (!$("lightbox").hidden) closeLightbox();
+    else if (!$("view-lookup").hidden && $("lookup-changed").hidden) {
+      showView("inbox");
+      loadList();
+    }
     else if (document.activeElement === $("search") && $("search").value) {
       $("search").value = "";
       scope.query = "";
@@ -1609,7 +1650,7 @@ document.addEventListener("keydown", (e) => {
     $("search").select();
     return;
   }
-  if (typing || e.metaKey || e.ctrlKey || e.altKey || $("view-inbox").hidden || !$("dialog").hidden || !$("lightbox").hidden) return;
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || $("view-inbox").hidden || !$("dialog").hidden || !$("lightbox").hidden || !$("inspector").hidden) return;
   if (e.shiftKey && (e.key === "Backspace" || e.key === "Delete")) {
     if (current && selected.size === 1) {
       e.preventDefault();
@@ -1626,11 +1667,773 @@ document.addEventListener("keydown", (e) => {
   else setFlags(refs, { [flag]: true });
 });
 
+// ---------- shared: fingerprints and drop facts (specs 10, 12, 13) ----------
+
+const groups = (fp) => String(fp || "").match(/.{1,4}/g).join(" ");
+
+function chart(fp, size) {
+  return window.NightsideStarChart.element(fp, size);
+}
+
+function formatTtl(s) {
+  if (s == null) return "";
+  if (s % 86400 === 0) return s === 86400 ? "1 day" : `${s / 86400} days`;
+  if (s % 3600 === 0) return s === 3600 ? "1 hour" : `${s / 3600} hours`;
+  return `${Math.round(s / 60)} minutes`;
+}
+
+const CARRIER = { http: "Web", onion: "Onion", dns: "DNS", relay: "Relay" };
+
+/** The facts of a verified descriptor, as label and text rows. */
+function factRows(d) {
+  const rows = [];
+  for (const c of d.carriers || []) rows.push([`${CARRIER[c.kind] || c.kind} address${c.addrs.length > 1 ? "es" : ""}`, c.addrs.join("\n")]);
+  if ((d.accepts || []).length) rows.push(["Message types", d.accepts.join(", ")]);
+  if ((d.profiles || []).length) {
+    rows.push(["Profiles", d.profiles.map((p) => `${p.name}, kept ${formatTtl(p.ttl)}${p.archive ? ", archived" : ""}`).join("\n")]);
+  }
+  const lim = d.limits || {};
+  if (lim.message) rows.push(["Size limit", `Messages up to ${formatSize(lim.message)}${lim.compact && lim.compact !== lim.message ? ` (${formatSize(lim.compact)} in one piece)` : ""}`]);
+  rows.push(["Receipts", d.receipts ? "Yes: senders can check delivery and read a reply" : "No: senders cannot get a reply"]);
+  return rows;
+}
+
+function renderFacts(dl, rows) {
+  dl.replaceChildren();
+  for (const [k, v] of rows) dl.append(el("dt", "", k), el("dd", "", v));
+  dl.hidden = rows.length === 0;
+}
+
+// ---------- Tor (spec 09) ----------
+
+function torText(t) {
+  if (!t || !t.on) return "Tor is off. The app connects to drops directly.";
+  const where = t.proxy ? t.proxy.replace(/^socks5h:\/\//, "") : "";
+  if (t.reachable === true) return `Tor is working${where ? `, through ${where}` : ""}.${t.checkedAt ? ` Last used at ${formatTime(new Date(t.checkedAt).toISOString())}.` : ""}`;
+  if (t.reachable === false) {
+    if (!t.proxy || /not running/i.test(t.error || "")) return "Tor is not running. Start Tor Browser or the tor service, then try again. Nothing is sent meanwhile.";
+    return `Tor answers at ${where}, but the last request through it failed. Nothing goes around it.`;
+  }
+  return "Tor is on. It is tested with the next request.";
+}
+
+function paintTor(t) {
+  const mark = $("tor-mark");
+  const on = Boolean(t && t.on);
+  mark.hidden = !on;
+  mark.classList.toggle("lit", on && t.reachable === true);
+  mark.classList.toggle("down", on && t.reachable === false);
+  const text = torText(t);
+  mark.title = text;
+  mark.setAttribute("aria-label", text);
+  $("net-tor-on").checked = on;
+  $("net-tor-status").textContent = text;
+  $("net-tor-status").classList.toggle("bad", on && t.reachable === false);
+  $("net-tor-status").classList.toggle("good", on && t.reachable === true);
+  $("net-tor-test").hidden = !on;
+  if (st) st.tor = t;
+}
+
+async function changeTor() {
+  $("net-error").hidden = true;
+  $("net-note").textContent = "";
+  const on = $("net-tor-on").checked;
+  if (on) $("net-tor-status").textContent = "Looking for Tor...";
+  const r = await api.setTor(on);
+  paintTor(r.tor);
+}
+
+async function testTor() {
+  $("net-tor-status").textContent = "Testing Tor...";
+  $("net-tor-test").disabled = true;
+  try {
+    const t = await api.checkTor(scope.inboxId);
+    if (t) paintTor(t);
+  } finally {
+    $("net-tor-test").disabled = false;
+  }
+}
+
+// ---------- address lookup (spec 10) ----------
+
+let found = null; // the last lookup result
+
+function openLookup(address) {
+  showView("lookup");
+  $("lookup-changed").hidden = true;
+  if (address !== undefined) {
+    $("lookup-address").value = address;
+    runLookup();
+  } else {
+    setTimeout(() => $("lookup-address").focus(), 30);
+  }
+}
+
+function lookupReset() {
+  $("lookup-error").hidden = true;
+  $("lookup-result").hidden = true;
+  $("lookup-changed").hidden = true;
+  $("lookup-mismatch").hidden = true;
+}
+
+function isNameAddr(s) {
+  return /^[^@\s/:]+@[^@\s/]+\.[^@\s/]+$/.test(String(s).trim());
+}
+
+async function runLookup(e) {
+  if (e) e.preventDefault();
+  const address = $("lookup-address").value.trim();
+  if (!address) return;
+  lookupReset();
+  found = null;
+  const dohBox = !$("lookup-doh").hidden;
+  const doh = dohBox ? $("lookup-doh-url").value.trim() : "";
+  if (dohBox && isNameAddr(address) && !/^https:\/\//i.test(doh)) {
+    lookupError({ title: "Pick a secure DNS server first.", detail: "Choose Quad9 or Mullvad, or paste a server address that starts with https://" });
+    return;
+  }
+  $("lookup-busy").hidden = false;
+  $("lookup-go").disabled = true;
+  let r;
+  try {
+    if (dohBox && doh && $("lookup-doh-save").checked) {
+      const n = await api.setNetwork({ doh });
+      if (n.ok) st = n.state;
+    }
+    r = await api.lookup(address, doh);
+  } finally {
+    $("lookup-busy").hidden = true;
+    $("lookup-go").disabled = false;
+  }
+  if (r.needDoh) {
+    $("lookup-doh").hidden = false;
+    $("lookup-doh-url").value = "";
+    paintLookupDoh();
+    $("lookup-doh-url").focus();
+    return;
+  }
+  if (!r.ok) {
+    lookupError(r.error, r);
+    return;
+  }
+  if (isNameAddr(address) && st.app && st.app.doh) $("lookup-doh").hidden = true;
+  found = r;
+  if (r.contact && r.contact.status === "changed") return showChanged(r);
+  renderLookup(r);
+}
+
+function lookupError(err, r) {
+  $("lookup-error-title").textContent = err.title;
+  $("lookup-error-detail").textContent = err.detail || "";
+  const mm = Boolean(r && r.mismatch);
+  $("lookup-mismatch").hidden = !mm;
+  if (mm) {
+    $("lookup-expected").textContent = groups(r.expected);
+    $("lookup-found").textContent = groups(r.found);
+  }
+  $("lookup-error").hidden = false;
+}
+
+function renderLookup(r) {
+  $("lookup-chart").replaceChildren(chart(r.fingerprint));
+  $("lookup-fp").textContent = groups(r.fingerprint);
+  $("lookup-verified").textContent = "\u2713 The descriptor's signatures verify, and its key is the owner's.";
+  const dns = $("lookup-dns");
+  dns.hidden = !r.dns;
+  if (r.dns) {
+    dns.textContent = `Found through DNS (${r.dns.name})${r.dns.validated ? ", checked with DNSSEC" : ", not checked with DNSSEC"}. Whoever controls that DNS controls which key it names: for sensitive use, check this fingerprint with the owner another way.`;
+  }
+  const line = $("lookup-contact");
+  const c = r.contact || { status: "none" };
+  line.hidden = c.status === "none";
+  line.className = "contact-line";
+  if (c.status === "match") {
+    line.textContent = `Saved as ${c.contact.name}. The key matches the one you saved.`;
+    line.classList.add("good");
+  } else if (c.status === "accepted") {
+    line.textContent = `Saved as ${c.contact.name}. You accepted this new key.`;
+    line.classList.add("good");
+  } else if (c.status === "locked") {
+    line.textContent = "Your contacts are not open, so this address was not compared with them. Open them under Settings, Contacts.";
+  }
+  $("lookup-save").hidden = c.status === "match" || c.status === "accepted";
+  renderFacts($("lookup-facts"), factRows(r));
+  $("lookup-result").hidden = false;
+}
+
+function showChanged(r) {
+  const c = r.contact.contact;
+  $("changed-who").textContent = `Saved as ${c.name} on ${formatFull(c.addedAt)}.`;
+  $("changed-compare").hidden = true;
+  $("changed-old-chart").replaceChildren(chart(c.fingerprint));
+  $("changed-new-chart").replaceChildren(chart(r.fingerprint));
+  $("changed-old-fp").textContent = groups(c.fingerprint);
+  $("changed-new-fp").textContent = groups(r.fingerprint);
+  $("lookup-changed").hidden = false;
+  $("changed-cancel").focus();
+}
+
+function changedCancel() {
+  $("lookup-changed").hidden = true;
+  found = null;
+  lookupError({ title: "Stopped. Nothing was changed.", detail: "The contact keeps the key you saved. Do not write to this address until you know why its key changed." });
+  $("lookup-address").focus();
+}
+
+async function changedAccept() {
+  if (!found || !found.contact) return;
+  const c = found.contact.contact;
+  const ok = await confirmDialog({
+    title: `Accept the new key for ${c.name}?`,
+    text: "From now on the app trusts the new key for this address. The old one stays in the contact's history. Only do this if the owner confirmed the change to you another way.",
+    ok: "Accept new key",
+    danger: true,
+  });
+  if (!ok) return $("changed-cancel").focus();
+  const r = await api.acceptContactKey(c.id, found.fingerprint);
+  if (!r.ok) return lookupError(r.error);
+  $("lookup-changed").hidden = true;
+  found.contact = { status: "accepted", contact: r.contact };
+  renderLookup(found);
+}
+
+/** Asks for a name in the in-page dialog. */
+async function askName(title, value) {
+  const box = el("div", "pass-fields");
+  const label = el("label", "field-label", "Name");
+  const input = el("input");
+  input.type = "text";
+  input.maxLength = 120;
+  input.value = value || "";
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("dialog-ok").click();
+    }
+  });
+  box.append(label, input);
+  setTimeout(() => input.select(), 30);
+  const ok = await confirmDialog({ title, text: "Only you see this name.", ok: "Save", extra: box });
+  return ok ? input.value.trim() || value : null;
+}
+
+async function saveFound() {
+  if (!found) return;
+  const name = await askName("Save as contact", found.address);
+  if (name === null) return;
+  const r = await api.addContact({ name, address: found.address, fingerprint: found.fingerprint });
+  if (!r.ok) return lookupError({ title: r.error.title, detail: /locked/i.test(r.error.title) ? "Open your contacts under Settings, Contacts, then save again." : r.error.detail });
+  found.contact = { status: "match", contact: r.contact };
+  renderLookup(found);
+}
+
+const paintLookupDoh = suggest("lookup-doh-suggest", "lookup-doh-url");
+
+/** In the add inbox wizard: the drop's facts from a lookup, under the fingerprint (spec 10). */
+async function wizardFacts(address, fingerprint) {
+  const r = await api.lookup(address, wz && wz.doh ? wz.doh : "");
+  if (!wz || !r.ok || r.fingerprint !== fingerprint) return;
+  renderFacts($("wiz-drop-facts"), factRows(r));
+}
+
+// ---------- contacts (spec 11) ----------
+
+let contactsState = null;
+let editingContact = null;
+
+async function loadContacts() {
+  const s = await api.contacts();
+  if (s && s.ok === false) return;
+  renderContacts(s);
+}
+
+function renderContacts(s) {
+  contactsState = s;
+  const locked = !s.readable || (s.sessionOnly && s.vault && !s.open);
+  const create = !s.vault;
+  $("contacts-session").hidden = !s.sessionOnly;
+  $("contacts-locked").hidden = !locked;
+  if (locked) {
+    $("contacts-locked-title").textContent = create ? "Set a passphrase for your contacts" : s.sessionOnly ? "Open your saved contacts" : "Your contacts are locked";
+    $("contacts-locked-text").textContent = create
+      ? "Contacts show who you write to, so they are kept sealed with a passphrase. Choose one of at least 10 characters. If you forget it, your contacts cannot be opened by anyone, not you and not us."
+      : "Enter your passphrase to open them.";
+    $("contacts-pass2").hidden = !create;
+    $("contacts-pass2-label").hidden = !create;
+    $("contacts-pass-go").textContent = create ? "Set passphrase" : "Open contacts";
+  }
+  const usable = s.readable;
+  $("contacts-add").hidden = !usable;
+  $("contacts-io").hidden = !usable;
+  if (!usable) $("contact-form").hidden = true;
+  const ul = $("contact-list");
+  ul.replaceChildren(...(usable ? s.list.map(contactItem) : []));
+  $("contacts-empty").hidden = !usable || s.list.length > 0;
+}
+
+function contactItem(c) {
+  const li = el("li", "contact");
+  const ch = el("div", "chart-box tiny");
+  ch.setAttribute("aria-hidden", "true");
+  ch.append(chart(c.fingerprint));
+  const text = el("div", "grow");
+  text.append(el("b", "", c.name), el("span", "contact-addr", c.address), el("span", "fp-small", groups(c.fingerprint)));
+  const dates = [`Added ${formatTime(c.addedAt)}`, c.lastUsedAt ? `last used ${formatTime(c.lastUsedAt)}` : "not used yet"];
+  text.append(el("span", "hint", dates.join("  \u00b7  ")));
+  if (c.history.length) {
+    const last = c.history[c.history.length - 1];
+    text.append(el("span", "hint warn-text", `Key changed ${c.history.length === 1 ? "once" : `${c.history.length} times`}; the new key was accepted on ${formatFull(last.replacedAt)}.`));
+  }
+  if (c.notes) text.append(el("p", "contact-notes", c.notes));
+  const actions = el("div", "card-actions");
+  const btn = (label, fn, cls) => {
+    const b = el("button", cls || "", label);
+    b.type = "button";
+    b.addEventListener("click", fn);
+    actions.append(b);
+  };
+  btn("Look up", () => openLookup(c.address));
+  btn("Edit", () => openContactForm(c));
+  btn(
+    "Remove",
+    async () => {
+      const ok = await confirmDialog({ title: `Remove ${c.name}?`, text: "The saved key goes with it. If you add the address again, the key it shows then is pinned.", ok: "Remove", danger: true });
+      if (!ok) return;
+      const r = await api.removeContact(c.id);
+      if (r.ok) renderContacts(r.contacts);
+    },
+    "danger",
+  );
+  li.append(ch, text, actions);
+  return li;
+}
+
+function openContactForm(c) {
+  editingContact = c || null;
+  $("contact-form-title").textContent = c ? `Edit ${c.name}` : "Add a contact";
+  $("contact-name").value = c ? c.name : "";
+  $("contact-address").value = "";
+  $("contact-fp").value = "";
+  $("contact-notes").value = c ? c.notes : "";
+  $("contact-address-row").hidden = Boolean(c);
+  $("contact-error").hidden = true;
+  $("contact-form").hidden = false;
+  setTimeout(() => $(c ? "contact-name" : "contact-name").focus(), 30);
+}
+
+async function saveContactForm(e) {
+  e.preventDefault();
+  $("contact-error").hidden = true;
+  const btn = $("contact-save");
+  btn.disabled = true;
+  let r;
+  try {
+    if (editingContact) {
+      r = await api.updateContact(editingContact.id, { name: $("contact-name").value, notes: $("contact-notes").value });
+    } else {
+      const fp = $("contact-fp").value.trim();
+      btn.textContent = fp ? "Saving..." : "Looking up...";
+      r = await api.addContact({ name: $("contact-name").value, address: $("contact-address").value, fingerprint: fp, notes: $("contact-notes").value });
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save";
+  }
+  if (!r.ok) {
+    $("contact-error").textContent = `${r.error.title} ${r.error.detail || ""}`.trim();
+    $("contact-error").hidden = false;
+    return;
+  }
+  $("contact-form").hidden = true;
+  renderContacts(r.contacts);
+}
+
+async function contactsPass(e) {
+  e.preventDefault();
+  const s = contactsState;
+  const p1 = $("contacts-pass").value;
+  const p2 = $("contacts-pass2").value;
+  $("contacts-pass").value = "";
+  $("contacts-pass2").value = "";
+  const r = s && !s.vault ? await api.createContactsVault({ passphrase: p1, confirm: p2 }) : await api.unlockContacts(p1);
+  if (!r.ok) {
+    $("contacts-note").textContent = "";
+    $("contacts-locked-text").textContent = r.wait ? `Too many wrong tries. Wait ${Math.ceil(r.wait / 1000)} seconds, then try again.` : `${r.error.title} ${r.error.detail || ""}`.trim();
+    return;
+  }
+  renderContacts(r.contacts);
+}
+
+async function exportContacts() {
+  const ok = await confirmDialog({
+    title: "Export your contacts?",
+    text: "The file is not encrypted: anyone who gets it can see who you write to. It holds names, addresses and fingerprints, not your notes. Delete it once it is on the other Mac.",
+    ok: "Export",
+  });
+  if (!ok) return;
+  const r = await api.exportContacts();
+  if (r.ok) $("contacts-note").textContent = r.count === 1 ? "1 contact exported" : `${r.count} contacts exported`;
+  else if (!r.cancelled) $("contacts-note").textContent = r.error.title;
+}
+
+async function importContacts() {
+  const r = await api.importContacts();
+  if (!r.ok) {
+    if (!r.cancelled) $("contacts-note").textContent = r.error.title;
+    return;
+  }
+  const x = r.result;
+  const parts = [`Added ${x.added}.`];
+  if (x.same) parts.push(`${x.same} already saved.`);
+  if (x.conflicts.length) parts.push(`Not imported, because the key differs from the one you saved: ${x.conflicts.join(", ")}. Look them up to see why.`);
+  if (x.invalid) parts.push(`${x.invalid} could not be read.`);
+  $("contacts-note").textContent = parts.join(" ");
+  renderContacts(r.contacts);
+}
+
+// ---------- fingerprint card (spec 12) ----------
+
+let sharing = null;
+
+function qrElement(text) {
+  const sym = window.NightsideQr.encode(text, "M");
+  const NS = "http://www.w3.org/2000/svg";
+  const q = 4;
+  const n = sym.size + 2 * q;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${n} ${n}`);
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "QR code of the key address");
+  const bg = document.createElementNS(NS, "rect");
+  bg.setAttribute("width", String(n));
+  bg.setAttribute("height", String(n));
+  bg.setAttribute("fill", "#ffffff");
+  let d = "";
+  for (let y = 0; y < sym.size; y++) for (let x = 0; x < sym.size; x++) if (sym.modules[y * sym.size + x]) d += `M${x + q} ${y + q}h1v1h-1z`;
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", "#06202b");
+  svg.append(bg, path);
+  return svg;
+}
+
+async function openShare(ib) {
+  sharing = ib;
+  showPane("share");
+  $("share-title").textContent = `Share ${ib.name}`;
+  $("share-card").hidden = true;
+  $("share-actions").hidden = true;
+  $("share-note").hidden = true;
+  $("share-error").hidden = true;
+  $("share-done").textContent = "";
+  $("share-busy").hidden = false;
+  const r = await api.shareCard(ib.id);
+  $("share-busy").hidden = true;
+  if (!sharing || sharing.id !== ib.id) return;
+  if (!r.ok) {
+    $("share-error").textContent = `${r.error.title} ${r.error.detail || ""}`.trim();
+    $("share-error").hidden = false;
+    return;
+  }
+  sharing.card = r;
+  $("share-chart").replaceChildren(chart(r.fingerprint));
+  $("share-name").textContent = r.name;
+  $("share-fp").textContent = groups(r.fingerprint);
+  $("share-addr").textContent = r.keyAddress || "";
+  $("share-qr").replaceChildren(...(r.keyAddress ? [qrElement(r.keyAddress)] : []));
+  $("share-qr").hidden = !r.keyAddress;
+  $("share-card").hidden = false;
+  $("share-note").textContent = r.note || "";
+  $("share-note").hidden = !r.note;
+  $("share-actions").hidden = false;
+  $("share-copy").disabled = !r.keyAddress;
+}
+
+async function shareDone(r, text) {
+  if (r && r.ok) $("share-done").textContent = text;
+  else if (r && !r.cancelled) $("share-done").textContent = r.error.title;
+}
+
+// ---------- drop health (spec 13) ----------
+
+let healthOf = null;
+const nextAuto = new Map(); // inbox id -> time of the next automatic check
+
+function openHealth(ib) {
+  healthOf = ib;
+  showPane("health");
+  $("health-title").textContent = `Health of ${ib.name}`;
+  $("health-body").replaceChildren();
+  runHealth();
+}
+
+async function runHealth() {
+  if (!healthOf) return;
+  const ib = healthOf;
+  $("health-busy").hidden = false;
+  $("health-run").disabled = true;
+  let r;
+  try {
+    r = await api.health(ib.id);
+  } finally {
+    $("health-busy").hidden = true;
+    $("health-run").disabled = false;
+  }
+  if (!healthOf || healthOf.id !== ib.id) return;
+  if (r.rows) {
+    st.rows = r.rows;
+    renderRows();
+  }
+  if (!r.ok) {
+    $("health-body").replaceChildren(el("p", "error inline", `${r.error.title} ${r.error.detail || ""}`.trim()));
+    return;
+  }
+  renderHealth(ib, r.health, r.lastCheck);
+}
+
+function healthLine(ok, text, detail) {
+  const li = el("li", ok === true ? "good" : ok === false ? "bad" : "unknown");
+  li.append(el("span", "mark", ok === true ? "\u2713" : ok === false ? "!" : "-"));
+  const body = el("div", "grow");
+  body.append(el("span", "", text));
+  if (detail) body.append(el("span", "hint", detail));
+  li.append(body);
+  return li;
+}
+
+function healthSection(title, ...nodes) {
+  const sec = el("section", "health-sec");
+  sec.append(el("h4", "", title), ...nodes);
+  return sec;
+}
+
+function renderHealth(ib, h, lastCheck) {
+  const out = [];
+  const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+  if (h.source === "folder") {
+    const ul = el("ul", "health-list");
+    ul.append(healthLine(h.folder.exists, h.folder.exists ? "The folder is there." : "The folder cannot be found.", ib.folder));
+    if (h.folder.exists) ul.append(healthLine(null, h.folder.waiting === 1 ? "1 sealed message waits in it." : `${h.folder.waiting} sealed messages wait in it.`));
+    out.push(healthSection("Folder", ul));
+  } else {
+    const reach = el("ul", "health-list");
+    for (const a of h.addresses) {
+      const kind = a.kind === "onion" ? "Onion" : "Web";
+      reach.append(healthLine(a.ok, `${kind}: ${a.address}`, a.ok ? `Answered at ${timeOf(a.at)}.${a.note ? ` ${a.note}` : ""}` : a.error));
+    }
+    if (!h.addresses.length) reach.append(healthLine(false, "No address could be checked."));
+    out.push(healthSection("Reachable", reach));
+
+    const desc = el("ul", "health-list");
+    const d = h.descriptor;
+    if (d.ok) {
+      desc.append(healthLine(true, "The signatures verify."));
+      if (d.matchesKey === false) desc.append(healthLine(false, "This key file does not own this drop.", "The drop's fingerprint is not your key's. Check that you picked the right key file under Edit."));
+      else if (d.matchesKey === true) desc.append(healthLine(true, "The fingerprint matches your key file.", groups(d.fingerprint)));
+      out.push(healthSection("Descriptor", desc));
+      const dl = el("dl", "facts compact");
+      renderFacts(dl, factRows(d));
+      out.push(dl);
+    } else {
+      desc.append(healthLine(false, d.error.title, d.error.detail));
+      out.push(healthSection("Descriptor", desc));
+    }
+  }
+  if (h.key && !h.key.ok) {
+    const ul = el("ul", "health-list");
+    ul.append(healthLine(false, h.key.error.title, h.key.error.detail));
+    out.unshift(healthSection("Key file", ul));
+  }
+
+  const wait = el("ul", "health-list");
+  if (h.waiting) {
+    const here = st.privacy.mode === "memory" ? "in this session" : "on this Mac";
+    const w = h.waiting;
+    const text =
+      w.total === 0
+        ? "The drop holds no messages right now."
+        : `${w.total === 1 ? "1 message is" : `${w.total} messages are`} on the drop. ${
+            w.notStored === 0 ? `All of them are ${here} already.` : w.notStored === 1 ? `1 is not ${here} yet.` : `${w.notStored} are not ${here} yet.`
+          }`;
+    wait.append(healthLine(null, text));
+  } else if (h.source !== "folder") wait.append(healthLine(null, "Not known: the drop could not be listed."));
+  if (h.source !== "folder") out.push(healthSection("Waiting", wait));
+
+  const last = el("ul", "health-list");
+  if (lastCheck) last.append(healthLine(lastCheck.ok, `Last check at ${timeOf(lastCheck.at)}: ${lastCheck.ok ? (lastCheck.added ? `${lastCheck.added} new` : "no new messages") : lastCheck.error}`));
+  else last.append(healthLine(null, "No check yet in this session."));
+  const next = nextAuto.get(ib.id);
+  last.append(healthLine(null, next ? `Next automatic check at ${timeOf(new Date(next).toISOString())}.` : "No automatic checks. You can set them under Edit."));
+  out.push(healthSection("Checks", last));
+
+  if (h.source !== "folder") {
+    out.push(healthSection("Host storage", el("p", "hint", "The app cannot see how much room the host has left, such as a Vercel Blob quota. Check that with your host.")));
+  }
+
+  const row = el("div", "row");
+  const btn = (label, fn) => {
+    const b = el("button", "", label);
+    b.type = "button";
+    b.addEventListener("click", fn);
+    row.append(b);
+  };
+  if (h.descriptor && h.descriptor.ok && h.descriptor.token) btn("Inspect descriptor", async () => openInspector(await api.inspectOpen(h.descriptor.token, false), { token: h.descriptor.token }));
+  btn("Inspect key file", async () => {
+    const r = await api.inspectKey(ib.id);
+    openInspector(r, { token: r.token });
+  });
+  out.push(row);
+  $("health-body").replaceChildren(...out);
+}
+
+// ---------- envelope inspector (spec 14) ----------
+
+let insp = null;
+
+function openInspector(r, ctx) {
+  if (!r || r.cancelled || r.locked) return;
+  if (!r.ok) {
+    showError(r.error);
+    return;
+  }
+  insp = { ...ctx, name: r.name, tabs: r.tabs, tab: insp && insp.keepTab ? insp.tab : r.tabs[0].id, full: Boolean(r.full), canFull: r.canFull, stored: Boolean(r.stored) };
+  if (!insp.tabs.some((t) => t.id === insp.tab)) insp.tab = insp.tabs[0].id;
+  paintInspector();
+  $("inspector").hidden = false;
+  $("insp-close").focus();
+}
+
+function paintInspector() {
+  $("insp-name").textContent = insp.name || "";
+  const tabs = $("insp-tabs");
+  tabs.replaceChildren(
+    ...insp.tabs.map((t) => {
+      const b = el("button", "", t.title);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(t.id === insp.tab));
+      b.addEventListener("click", () => {
+        insp.tab = t.id;
+        paintInspector();
+      });
+      return b;
+    }),
+  );
+  const tab = insp.tabs.find((t) => t.id === insp.tab);
+  $("insp-text").textContent = tab ? tab.text : "";
+  $("insp-full").checked = insp.full;
+  $("insp-full-row").hidden = !insp.canFull;
+  $("insp-hint").textContent = insp.stored ? "Stored messages keep the manifest as it was printed; no envelope is kept for them." : "";
+  $("insp-note").textContent = "";
+}
+
+async function inspectFull() {
+  if (!insp) return;
+  const full = $("insp-full").checked;
+  const r = insp.message ? await api.inspectMessage(insp.message.inboxId, insp.message.id, full) : await api.inspectOpen(insp.token, full);
+  if (!r.ok) return showError(r.error);
+  const keep = insp.tab;
+  insp = { ...insp, tabs: r.tabs, full };
+  insp.tab = insp.tabs.some((t) => t.id === keep) ? keep : insp.tabs[0].id;
+  paintInspector();
+}
+
+function closeInspector() {
+  $("inspector").hidden = true;
+  $("insp-text").textContent = "";
+  insp = null;
+}
+
+async function inspectMessage() {
+  if (!current) return;
+  const ref = { inboxId: current.inboxId, id: current.id };
+  openInspector(await api.inspectMessage(ref.inboxId, ref.id, false), { message: ref });
+}
+
+// ---------- menu ----------
+
+api.onMenu(async (action) => {
+  if (!st || st.locked || !$("view-lock").hidden) return;
+  if (!$("dialog").hidden) return;
+  if (action === "lookup") openLookup();
+  else if (action === "contacts") openSettings("contacts");
+  else if (action === "inspect-file") openInspector(await api.inspectPick(), {});
+  else if (action === "inspect-message" && !$("view-inbox").hidden) inspectMessage();
+});
+api.onTor(paintTor);
+api.onAppError((e) => {
+  if (!$("view-settings").hidden) {
+    $("net-error").textContent = e.title;
+    $("net-error").hidden = false;
+  } else showError(e);
+});
+api.onVaultLocked(() => {
+  if (!$("view-settings").hidden && !document.querySelector('[data-pane="contacts"]').hidden) loadContacts();
+});
+api.onDropInspect((r) => {
+  if (st && !st.locked) openInspector(r, { token: r && r.token });
+});
+
+$("net-tor-on").addEventListener("change", changeTor);
+$("net-tor-test").addEventListener("click", testTor);
+$("lookup-form").addEventListener("submit", runLookup);
+$("lookup-back").addEventListener("click", () => {
+  if (st.inboxes && st.inboxes.length) {
+    showView("inbox");
+    loadList();
+  } else showView("welcome");
+});
+$("lookup-save").addEventListener("click", saveFound);
+$("lookup-inspect").addEventListener("click", async () => {
+  if (found && found.token) openInspector(await api.inspectOpen(found.token, false), { token: found.token });
+});
+$("changed-cancel").addEventListener("click", changedCancel);
+$("changed-check").addEventListener("click", () => {
+  $("changed-compare").hidden = false;
+});
+$("changed-accept").addEventListener("click", changedAccept);
+$("contacts-add").addEventListener("click", () => openContactForm(null));
+$("contact-form").addEventListener("submit", saveContactForm);
+$("contact-cancel").addEventListener("click", () => ($("contact-form").hidden = true));
+$("contacts-pass-form").addEventListener("submit", contactsPass);
+$("contacts-export").addEventListener("click", exportContacts);
+$("contacts-import").addEventListener("click", importContacts);
+$("share-back").addEventListener("click", () => showPane("inboxes"));
+$("health-back").addEventListener("click", () => {
+  healthOf = null;
+  showPane("inboxes");
+});
+$("health-run").addEventListener("click", runHealth);
+$("share-copy").addEventListener("click", async () => {
+  if (!sharing || !sharing.card || !sharing.card.keyAddress) return;
+  await api.copy(sharing.card.keyAddress);
+  shareDone({ ok: true }, "Copied");
+});
+$("share-png").addEventListener("click", async () => {
+  if (!sharing) return;
+  const b = $("share-card").getBoundingClientRect();
+  shareDone(await api.saveCardPng(sharing.id, { x: b.left, y: b.top, width: b.width, height: b.height }), "Saved");
+});
+$("share-svg").addEventListener("click", async () => {
+  if (sharing) shareDone(await api.saveChartSvg(sharing.id), "Saved");
+});
+$("insp-close").addEventListener("click", closeInspector);
+$("insp-full").addEventListener("change", inspectFull);
+$("insp-copy").addEventListener("click", async () => {
+  await api.copy($("insp-text").textContent);
+  $("insp-note").textContent = "Copied";
+});
+$("inspector").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closeInspector();
+});
+
 // ---------- start ----------
 
 async function start() {
   st = await api.state();
   paintBand();
+  paintTor(st.tor);
   if (st.locked) {
     showLock();
     return;

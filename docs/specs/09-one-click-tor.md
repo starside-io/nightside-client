@@ -31,6 +31,25 @@ Needs: 00 (F1 app network settings, F4 runner).
 1. Detection order 9150, then 9050, then the setting; the first that answers is used and shown.
 2. The receipt checks in 17 always use the route the message was sent with, as the CLI asks.
 3. No bundled Tor binary.
+4. The switch is `app.tor.always`. Tor is on when it is true or when a proxy address is set, so a
+   settings file from before the switch that names a proxy stays on Tor. Turning Tor off clears
+   the custom address, so off means off.
+5. With Tor on and the inbox route on Automatic, the app passes `--tor-proxy` alone: the command
+   line then uses every onion and every http address, all through Tor. An inbox set to onion
+   only adds `--via onion`. The app does not fetch the descriptor first only to choose a route.
+6. The proxy found is reused for 30 seconds, and searched again after any failed request. The
+   onion mark is lit after a request through Tor worked, crossed out when Tor is not running or
+   the last request through it could not reach the drop, and plain before the first request.
+7. The switch is in Settings, Network and in the menu bar under Tools, Route Through Tor; the
+   top bar keeps its one button.
+8. The app's own requests use a random SOCKS user name and password each, so Tor gives each one
+   a circuit of its own, as the command line does. TLS runs over the SOCKS stream, with HTTP/2 or
+   HTTP/1.1 (some DNS over HTTPS servers speak only HTTP/2). While Tor is on, no name is ever
+   given to the system resolver.
+9. Burning a message on this Mac never waits for Tor: with Tor down, the drop acknowledgement is
+   kept as pending (spec 08).
+10. The Tor test asks `inbox --list` of the selected inbox, else the first drop inbox; with no
+    drop inbox, the proxy answering the SOCKS greeting is the whole test.
 
 ## Done when
 

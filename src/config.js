@@ -94,6 +94,8 @@ function migrateV1(raw) {
 
 function normalize(raw) {
   const app = pick(APP_DEFAULTS, raw.app || {});
+  // Tor (spec 09, decision 4): a proxy address from before the switch existed keeps Tor on.
+  if (app.tor.proxy) app.tor.always = true;
   const seen = new Set();
   const inboxes = [];
   for (const r of Array.isArray(raw.inboxes) ? raw.inboxes : []) {
@@ -207,10 +209,11 @@ function validateApp(input, inboxes = []) {
   app.storage = oneOf(app.storage, STORAGE, "Choose how messages are kept on this Mac.");
   if (app.doh && !/^https:\/\//i.test(app.doh)) throw new Error("The DNS over HTTPS server must start with https://");
   if (app.tor.proxy && !/^socks5h:\/\/[^/\s]+:\d+\/?$/i.test(app.tor.proxy)) {
-    throw new Error("The Tor proxy must look like socks5h://127.0.0.1:9050");
+    throw new Error("The Tor address must look like socks5h://127.0.0.1:9050");
   }
-  if (!app.tor.proxy && inboxes.some((ib) => ib.via === "onion")) {
-    throw new Error("An inbox routes through onion addresses, which needs a Tor proxy.");
+  app.tor.always = Boolean(app.tor.always || app.tor.proxy);
+  if (!app.tor.always && inboxes.some((ib) => ib.via === "onion")) {
+    throw new Error("An inbox routes through onion addresses only, which needs Tor. Change its route first, under Settings, Inboxes.");
   }
   app.lock.idleMinutes = oneOf(Number(app.lock.idleMinutes) || 0, IDLE_MINUTES, "Lock after: choose off, 1, 5, 15 or 60 minutes.");
   app.lock.enabled = Boolean(app.lock.enabled);
@@ -255,7 +258,7 @@ function putInbox(config, input) {
   const taken = new Set(config.inboxes.map((x) => x.id));
   const i = config.inboxes.findIndex((x) => x.id === ib.id);
   if (i === -1) ib.id = newInboxId(taken);
-  if (ib.via === "onion" && !config.app.tor.proxy) throw new Error("Routing through onion addresses needs a Tor proxy, set under Network.");
+  if (ib.via === "onion" && !(config.app.tor.always || config.app.tor.proxy)) throw new Error("Routing through onion addresses needs Tor. Turn it on under Settings, Network.");
   const next = { ...config, inboxes: config.inboxes.slice() };
   if (i === -1) next.inboxes.push(ib);
   else next.inboxes[i] = ib;
