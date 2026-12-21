@@ -1,0 +1,13 @@
+#!/bin/sh
+# Rebuilds ~/Applications/Nightside.app after every commit, in the
+# background, so the commit returns at once. Log: dist/build.log
+cd "$(git rev-parse --show-toplevel)" || exit 0
+mkdir -p dist
+(
+  if scripts/build-app.sh > dist/build.log 2>&1; then
+    osascript -e 'display notification "Nightside.app is rebuilt in Applications." with title "Nightside"' >/dev/null 2>&1
+  else
+    osascript -e 'display notification "The build failed: see dist/build.log" with title "Nightside"' >/dev/null 2>&1
+  fi
+) </dev/null >/dev/null 2>&1 &
+exit 0

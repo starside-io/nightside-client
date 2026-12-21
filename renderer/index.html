@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Nightside</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <img id="brand-mark" src="satellite.svg" alt="" width="30" height="30" />
+        <h1>Nightside</h1>
+      </div>
+      <div class="actions">
+        <span id="status" class="status" role="status" aria-live="polite"></span>
+        <button id="waiting-btn" type="button">What is waiting</button>
+        <button id="check" class="primary" type="button">Check for messages</button>
+        <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" /><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.7 7.7 0 0 0-2.6-1.5L14 2.4h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4.9 2-3.4-2-1.6Z" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="error" class="error" hidden></div>
+
+    <!-- Inbox -->
+    <main id="view-inbox" class="view layout">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <span id="count">Messages</span>
+        </div>
+        <ul id="list" class="list" aria-label="Messages"></ul>
+        <div id="empty" class="empty" hidden>
+          <div class="orbit small" aria-hidden="true">
+            <span class="planet"></span><span class="ring"></span>
+            <span class="sat-path"><img src="satellite.svg" alt="" /></span>
+          </div>
+          <p>No messages yet.</p>
+        </div>
+      </aside>
+
+      <section id="detail" class="detail">
+        <div id="placeholder" class="placeholder">
+          <div class="orbit" aria-hidden="true">
+            <span class="star s1"></span><span class="star s2"></span><span class="star s3"></span><span class="star s4"></span>
+            <span class="planet"></span><span class="ring"></span>
+            <span class="sat-path"><img src="satellite.svg" alt="" /></span>
+          </div>
+          <p id="placeholder-text">Select a message to read it.</p>
+        </div>
+
+        <article id="message" class="message" hidden>
+          <header class="msg-head">
+            <div class="avatar" id="msg-avatar" aria-hidden="true"></div>
+            <div>
+              <h2 id="msg-from"></h2>
+              <p id="msg-meta" class="meta"></p>
+            </div>
+          </header>
+          <pre id="msg-body" class="body"></pre>
+
+          <section id="attachments" class="files" hidden>
+            <h3>Attached files</h3>
+            <ul id="attachment-list" class="file-grid"></ul>
+          </section>
+
+          <div id="replied" class="card replied" hidden>
+            <h3 id="replied-title">Replied</h3>
+            <pre id="replied-text" class="body"></pre>
+            <p id="replied-files" class="hint" hidden></p>
+          </div>
+
+          <div id="no-reply" class="card muted" hidden>
+            The sender asked for no reply, so this message cannot be answered.
+          </div>
+
+          <form id="reply-form" class="card" hidden>
+            <h3><label for="reply-text">Reply</label></h3>
+            <p class="hint">A message takes one reply only. The sender reads it with their receipt words.</p>
+            <textarea id="reply-text" rows="6"></textarea>
+            <ul id="reply-files" class="chips"></ul>
+            <div class="row">
+              <button id="attach" type="button">Attach files</button>
+              <span class="grow"></span>
+              <button id="send" class="primary" type="submit">Send reply</button>
+            </div>
+          </form>
+        </article>
+      </section>
+    </main>
+
+    <!-- Settings -->
+    <main id="view-settings" class="view settings" hidden>
+      <nav class="settings-nav" aria-label="Settings sections">
+        <button id="settings-back" class="back" type="button">&#8592; Back to inbox</button>
+        <h2>Settings</h2>
+        <ul id="settings-menu">
+          <li><button type="button" data-section="source" aria-current="true">Source</button></li>
+          <li><button type="button" data-section="key">Key</button></li>
+          <li><button type="button" data-section="after">After reading</button></li>
+          <li><button type="button" data-section="network">Network</button></li>
+          <li><button type="button" data-section="checking">Checking</button></li>
+          <li><button type="button" data-section="storage">Storage</button></li>
+        </ul>
+      </nav>
+
+      <form id="settings-form" class="settings-body" novalidate>
+        <section class="pane" data-pane="source">
+          <h3>Where messages come from</h3>
+          <p class="lead">Read a drop on the web, or a folder that senders write into.</p>
+          <div class="choice-cards">
+            <label class="choice-card"><input type="radio" name="source" value="drop" /><span><b>A drop</b><small>An address on the web</small></span></label>
+            <label class="choice-card"><input type="radio" name="source" value="folder" /><span><b>A folder</b><small>The folder carrier</small></span></label>
+          </div>
+          <label class="field-label" for="drop-url">Drop address</label>
+          <input id="drop-url" type="text" spellcheck="false" placeholder="https://example.com/nightside/v1" />
+          <p class="hint">An https URL, a key address, a name address such as contact@example.com, or a descriptor file. Replies always go to this address.</p>
+          <div id="folder-row">
+            <label class="field-label" for="folder">Folder senders write into</label>
+            <div class="row tight">
+              <input id="folder" type="text" spellcheck="false" />
+              <button id="pick-folder" type="button">Choose</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="pane" data-pane="key" hidden>
+          <h3>Key</h3>
+          <p class="lead">The key file that opens your messages. The app never reads it: it only passes the path to the command line.</p>
+          <label class="field-label" for="key-file">Key file</label>
+          <div class="row tight">
+            <input id="key-file" type="text" spellcheck="false" placeholder="~/.nightside/my-drop/key.cbor" />
+            <button id="pick-key" type="button">Choose</button>
+          </div>
+        </section>
+
+        <section class="pane" data-pane="after" hidden>
+          <h3>After a message is stored on this Mac</h3>
+          <p class="lead">Every message you fetch is kept here. Choose what happens to the copy on the drop.</p>
+          <div class="choice-cards stack">
+            <label class="choice-card"><input type="radio" name="after-read" value="keep" /><span><b>Keep it on the drop until it expires</b><small>You can read it again from another computer.</small></span></label>
+            <label class="choice-card"><input type="radio" name="after-read" value="delete" /><span><b>Delete it from the drop</b><small>Less is left for anyone who later gets the key file.</small></span></label>
+          </div>
+          <label class="check"><input id="ack-failed" type="checkbox" /> Also delete messages that fail to open</label>
+          <p class="hint">A message that fails to open may be meant for another key file, so it is kept unless you tick the box.</p>
+        </section>
+
+        <section class="pane" data-pane="network" hidden>
+          <h3>Network</h3>
+          <p class="lead">How the app reaches the drop.</p>
+          <label class="field-label" for="doh">DNS over HTTPS resolver, for name addresses</label>
+          <input id="doh" type="text" spellcheck="false" placeholder="Default of the command line" />
+          <label class="field-label" for="tor-proxy">Tor proxy</label>
+          <input id="tor-proxy" type="text" spellcheck="false" placeholder="socks5h://127.0.0.1:9050" />
+          <label class="field-label" for="via">Route</label>
+          <select id="via">
+            <option value="auto">Automatic</option>
+            <option value="http">Web addresses only</option>
+            <option value="onion">Onion addresses only, through Tor</option>
+          </select>
+        </section>
+
+        <section class="pane" data-pane="checking" hidden>
+          <h3>Checking</h3>
+          <p class="lead">When the app looks for new messages on its own.</p>
+          <label class="check"><input id="check-on-launch" type="checkbox" /> Check for messages when the app opens</label>
+          <label class="field-label" for="auto-check">Check every (minutes, 0 for never, at least 5)</label>
+          <input id="auto-check" class="narrow" type="number" min="0" max="1440" step="1" />
+        </section>
+
+        <section class="pane" data-pane="storage" hidden>
+          <h3>Storage</h3>
+          <p class="lead">Messages are kept on this Mac, one folder each. Back the folder up; nothing in it is ever deleted by the app.</p>
+          <p class="path" id="store-path"></p>
+          <button id="open-store" type="button">Show in Finder</button>
+          <p class="lead">Settings are saved in this file:</p>
+          <p class="path" id="config-path"></p>
+          <p class="hint version" id="app-version"></p>
+        </section>
+
+        <div class="save-bar" id="save-bar">
+          <p id="settings-error" class="error inline" hidden></p>
+          <span id="saved-note" class="saved-note" role="status" aria-live="polite"></span>
+          <span class="grow"></span>
+          <button id="settings-discard" type="button">Discard changes</button>
+          <button id="settings-save" class="primary" type="submit">Save</button>
+        </div>
+      </form>
+    </main>
+
+    <!-- Image preview -->
+    <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+      <img id="lightbox-img" alt="" />
+      <div class="lightbox-bar">
+        <span id="lightbox-name"></span>
+        <span class="grow"></span>
+        <button id="lightbox-open" type="button">Open in Preview</button>
+        <button id="lightbox-finder" type="button">Show in Finder</button>
+        <button id="lightbox-close" class="primary" type="button">Close</button>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

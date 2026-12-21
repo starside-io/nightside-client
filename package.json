@@ -1,0 +1,21 @@
+{
+  "name": "nightside-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop client to read and answer the inbox of a Nightside drop",
+  "license": "Apache-2.0",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:app": "scripts/build-app.sh",
+    "icon": "build/make-icon.sh"
+  },
+  "dependencies": {
+    "@starside-io/nightside-cli": "1.0.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.8.2"
+  },
+  "productName": "Nightside"
+}
