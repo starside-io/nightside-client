@@ -38,7 +38,7 @@ Needs: 00 (F3). Works best with 05.
 5. Locking reloads the window, so no message, search result or image stays in the page, then
    closes the store, removes open plain copies with the RAM disk, and locks the vault. The dock
    badge is cleared while locked. Every message request is refused while locked.
-6. Idle means the Mac's idle time (`powerMonitor.getSystemIdleTime`), checked every 15 seconds.
+6. Idle means time away from this app: no click, key, scroll or mouse move in its focused window for the chosen time, even while other apps are in use. The Mac's own idle time counts too. Checked every 5 seconds. (Changed from Mac idle only, which never locked while the owner worked in a browser.)
 7. The app shows no notifications yet, and no auto check runs while locked, so decision 2 holds
    by construction. It applies as written once notifications exist.
 8. Touch ID is turned on from Settings, Privacy, after one Touch ID prompt; the Keychain copy of

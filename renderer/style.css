@@ -1928,3 +1928,25 @@ body.arrived .signal {
 #priv-notrace-notes {
   margin-top: 12px;
 }
+
+.lock-busy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--mint);
+  margin: 4px 0 0;
+}
+
+.spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(122, 226, 207, 0.25);
+  border-top-color: var(--mint);
+  animation: spin 0.8s linear infinite;
+}
+
+.lock-card.busy .orbit .sat-path::before {
+  opacity: 0.9;
+  animation: beam-down 0.6s linear infinite;
+}

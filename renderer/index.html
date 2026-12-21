@@ -53,6 +53,7 @@
           <input id="lock-pass" type="password" autocomplete="off" spellcheck="false" />
           <button id="lock-unlock" type="submit" class="primary">Unlock</button>
         </form>
+        <p id="lock-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="lock-busy-text">Unlocking...</span></p>
         <p id="lock-error" class="error inline" role="alert" hidden></p>
         <div id="lock-progress" class="progress" hidden>
           <p id="lock-progress-text" class="hint"></p>

@@ -1326,16 +1326,33 @@ function showLock() {
   if (p.wait > 0) lockWait(p.wait);
 }
 
+/** While an unlock runs: a spinner, and nothing to click twice. */
+function lockBusy(text) {
+  const on = Boolean(text);
+  $("lock-busy").hidden = !on;
+  $("lock-busy-text").textContent = text || "";
+  for (const id of ["lock-touchid", "lock-use-pass", "lock-unlock", "lock-pass"]) $(id).disabled = on;
+  document.querySelector(".lock-card").classList.toggle("busy", on);
+  if (on) lockMessage("");
+}
+
 async function unlockWithPassphrase(e) {
   e.preventDefault();
+  if (!$("lock-busy").hidden) return;
   const pass = $("lock-pass").value;
-  $("lock-pass").value = "";
   if (!pass) return;
-  $("lock-unlock").disabled = true;
-  lockMessage("");
-  const r = await api.unlock(pass);
-  if (r.ok) return start();
-  $("lock-unlock").disabled = false;
+  lockBusy("Checking your passphrase...");
+  let r;
+  try {
+    r = await api.unlock(pass);
+  } finally {
+    $("lock-pass").value = "";
+  }
+  if (r.ok) {
+    lockBusy("Opening your messages...");
+    return start().finally(() => lockBusy(null));
+  }
+  lockBusy(null);
   paintProgress(null);
   if (r.wait) lockWait(r.wait);
   else lockMessage(`${r.error.title} ${r.error.detail || ""}`.trim());
@@ -1343,8 +1360,14 @@ async function unlockWithPassphrase(e) {
 }
 
 async function unlockWithTouchId() {
+  if (!$("lock-busy").hidden) return;
+  lockBusy("Waiting for Touch ID...");
   const r = await api.unlockTouchId();
-  if (r.ok) return start();
+  if (r.ok) {
+    lockBusy("Opening your messages...");
+    return start().finally(() => lockBusy(null));
+  }
+  lockBusy(null);
   // Cancelled or failed: the passphrase always works.
   showPassForm();
   if (!r.cancelled && r.error) lockMessage(r.error.title);
@@ -1629,3 +1652,16 @@ async function start() {
 }
 
 start();
+
+// Tell the main process the app is in use, for the idle lock (spec 06).
+{
+  let last = 0;
+  const ping = () => {
+    const now = Date.now();
+    if (now - last < 5000 || !document.hasFocus()) return;
+    last = now;
+    api.activity();
+  };
+  for (const ev of ["pointerdown", "keydown", "wheel", "mousemove"]) document.addEventListener(ev, ping, { capture: true, passive: true });
+  window.addEventListener("focus", ping);
+}

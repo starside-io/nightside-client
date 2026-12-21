@@ -472,7 +472,13 @@ function openWithPreview(p) {
 
 // ---------- IPC ----------
 
+// Last time the person used this app's window (spec 06, decision 6).
+let lastActivity = Date.now();
+
 function registerIpc() {
+  ipcMain.on("app:activity", () => {
+    lastActivity = Date.now();
+  });
   ipcMain.handle("state:get", () => publicState());
 
   ipcMain.handle("inbox:verify", async (_e, input, overrides) => {
@@ -854,10 +860,15 @@ app.whenReady().then(async () => {
   // Locks on sleep, on screen lock (spec 06) and after the idle time.
   powerMonitor.on("suspend", () => lock());
   powerMonitor.on("lock-screen", () => lock());
+  // Idle means away from this app: no click, key or scroll in its window for
+  // the chosen time, even while the Mac is busy with other apps. The Mac
+  // being idle counts too.
   setInterval(() => {
     const m = cfg.app.lock.idleMinutes;
-    if (m > 0 && !locked && isProtected() && powerMonitor.getSystemIdleTime() >= m * 60) lock();
-  }, 15000);
+    if (m <= 0 || locked || !isProtected()) return;
+    const away = (Date.now() - lastActivity) / 1000;
+    if (away >= m * 60 || powerMonitor.getSystemIdleTime() >= m * 60) lock();
+  }, 5000);
   // The packaged app takes its icon from the bundle; in development, show
   // the Nightside icon in the dock instead of the Electron one.
   if (process.platform === "darwin" && !app.isPackaged) app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png"));

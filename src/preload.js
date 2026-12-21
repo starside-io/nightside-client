@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const call = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld("nightside", {
+  activity: () => ipcRenderer.send("app:activity"),
   state: call("state:get"),
   verifyInbox: call("inbox:verify"),
   saveInbox: call("inbox:save"),
