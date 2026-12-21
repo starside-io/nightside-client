@@ -29,4 +29,13 @@ contextBridge.exposeInMainWorld("nightside", {
   copy: call("clipboard:write"),
   openDocs: call("app:openDocs"),
   revealStore: call("store:reveal"),
+  burn: call("messages:burn"),
+  lockNow: call("lock:now"),
+  unlock: call("lock:passphrase"),
+  unlockTouchId: call("lock:touchId"),
+  setEncryption: call("privacy:encryption"),
+  setLock: call("privacy:lock"),
+  setNoTrace: call("privacy:noTrace"),
+  // Progress of converting the store: { what, done, total }. No message content.
+  onProgress: (fn) => ipcRenderer.on("privacy:progress", (_e, p) => fn({ what: p.what, done: p.done, total: p.total })),
 });

@@ -16,10 +16,14 @@ function configFile() {
 
 const APP_DEFAULTS = {
   storage: "disk",
-  lock: { touchId: false, idleMinutes: 0 },
+  lock: { enabled: false, touchId: false, idleMinutes: 0 },
   tor: { proxy: "", always: false },
   doh: "",
 };
+
+// disk: plain files (default). encrypted: sealed files (spec 05). memory: no-trace mode (spec 07).
+const STORAGE = ["disk", "encrypted", "memory"];
+const IDLE_MINUTES = [0, 1, 5, 15, 60];
 
 const INBOX_DEFAULTS = {
   id: "",
@@ -200,7 +204,7 @@ function validateApp(input, inboxes = []) {
   const app = pick(APP_DEFAULTS, input || {});
   app.doh = str(app.doh);
   app.tor.proxy = str(app.tor.proxy);
-  app.storage = oneOf(app.storage, ["disk"], "Only storing messages on disk is available in this version.");
+  app.storage = oneOf(app.storage, STORAGE, "Choose how messages are kept on this Mac.");
   if (app.doh && !/^https:\/\//i.test(app.doh)) throw new Error("The DNS over HTTPS server must start with https://");
   if (app.tor.proxy && !/^socks5h:\/\/[^/\s]+:\d+\/?$/i.test(app.tor.proxy)) {
     throw new Error("The Tor proxy must look like socks5h://127.0.0.1:9050");
@@ -208,7 +212,12 @@ function validateApp(input, inboxes = []) {
   if (!app.tor.proxy && inboxes.some((ib) => ib.via === "onion")) {
     throw new Error("An inbox routes through onion addresses, which needs a Tor proxy.");
   }
-  app.lock.idleMinutes = Math.max(0, Math.min(1440, Number(app.lock.idleMinutes) || 0));
+  app.lock.idleMinutes = oneOf(Number(app.lock.idleMinutes) || 0, IDLE_MINUTES, "Lock after: choose off, 1, 5, 15 or 60 minutes.");
+  app.lock.enabled = Boolean(app.lock.enabled);
+  app.lock.touchId = Boolean(app.lock.touchId);
+  // An encrypted store needs the passphrase at every launch, so the lock is on (spec 06).
+  if (app.storage === "encrypted") app.lock.enabled = true;
+  if (!app.lock.enabled) app.lock.touchId = false;
   return app;
 }
 
@@ -268,6 +277,8 @@ function setApp(config, input) {
 
 module.exports = {
   APP_DEFAULTS,
+  STORAGE,
+  IDLE_MINUTES,
   INBOX_DEFAULTS,
   configFile,
   load,

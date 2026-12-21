@@ -4,10 +4,15 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const { execFile } = require("node:child_process");
-const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard } = require("electron");
+const { execFile, execFileSync } = require("node:child_process");
+const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard, Menu, powerMonitor, systemPreferences, safeStorage } = require("electron");
 const config = require("./config");
-const { createDiskStore } = require("./store");
+const { createDiskStore, createBlobStore, encryptStore, decryptStore, wipeStore, hasPlain } = require("./store");
+const { openSealed, openMemory, hasSealed } = require("./sealed");
+const { createVault, MIN_PASSPHRASE } = require("./vault");
+const { createGate } = require("./lock");
+const ramdisk = require("./ramdisk");
+const cli = require("./cli");
 const { createIndex, terms } = require("./search");
 const inbox = require("./inbox");
 
@@ -22,9 +27,282 @@ if (process.env.NIGHTSIDE_CLIENT_DATA) {
 
 const SMOKE = process.env.NIGHTSIDE_CLIENT_SMOKE === "1";
 const DOCS_URL = "https://nightside-sand.vercel.app/docs/";
+const DATA = app.getPath("userData");
+const RAM_RECORD = path.join(DATA, "ramdisk.json");
+const WIZARD_ARG = "--nightside-wizard";
 let win = null;
-let cfg = null; // settings, version 2
-let store = null;
+let cfg = config.load().config; // settings, version 2
+let store = null; // null while locked
+const vault = createVault(path.join(DATA, "vault.bin"));
+const gate = createGate(path.join(DATA, "unlock-attempts.json"));
+
+// ---------- privacy (specs 05, 06, 07) ----------
+
+/** Option held while the app opens (spec 07): read from AppKit, no native module. */
+function optionHeld() {
+  if (process.platform !== "darwin") return false;
+  try {
+    const out = execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSEvent.modifierFlags'], { encoding: "utf8", timeout: 3000 });
+    return (Number(out.trim()) & 0x80000) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+// One no-trace session without changing the setting: Option at launch, or the
+// test variable.
+const sessionNoTrace = cfg.app.storage !== "memory" && (process.env.NIGHTSIDE_CLIENT_NO_TRACE === "1" || optionHeld());
+// The backend of this session: disk, encrypted or memory.
+let mode = cfg.app.storage === "memory" || sessionNoTrace ? "memory" : cfg.app.storage === "encrypted" ? "encrypted" : "disk";
+let brokenVault = false;
+if (mode === "encrypted" && !vault.exists()) {
+  if (hasSealed(DATA)) brokenVault = true;
+  else {
+    cfg = config.setApp(cfg, { ...cfg.app, storage: "disk" });
+    mode = "disk";
+  }
+}
+// A RAM disk a crash left behind: the encrypted store takes it back (its
+// files are sealed at the next check); every other mode detaches it.
+let ram = ramdisk.leftover(RAM_RECORD, mode === "encrypted");
+let ramError = null;
+let locked = false;
+let converting = null; // { what, done, total } while the store converts
+let ackSupported = false;
+
+const keychain = {
+  encrypt: (buf) => safeStorage.encryptString(buf.toString("base64")),
+  decrypt: (buf) => Buffer.from(safeStorage.decryptString(buf), "base64"),
+};
+
+// Whether the Keychain can wrap the vault key, asked once when the app is ready.
+let keychainReady = false;
+
+function touchIdAvailable() {
+  try {
+    return process.platform === "darwin" && keychainReady && systemPreferences.canPromptTouchID();
+  } catch {
+    return false;
+  }
+}
+
+/** A passphrase guards the app: the store is encrypted, or the lock is on. */
+function isProtected() {
+  return vault.exists() && (cfg.app.lock.enabled || cfg.app.storage === "encrypted");
+}
+
+async function ensureRam() {
+  if (ram) return ram;
+  try {
+    ram = await ramdisk.create(RAM_RECORD);
+    ramError = null;
+  } catch (err) {
+    ram = null;
+    ramError = err && err.message ? err.message : String(err);
+  }
+  return ram;
+}
+
+async function dropRam() {
+  if (!ram) return;
+  const rec = ram;
+  ram = null;
+  await ramdisk.destroy(rec, RAM_RECORD);
+}
+
+function storeKey() {
+  const k = vault.get("storeKey");
+  return k ? Buffer.from(k, "base64") : null;
+}
+
+function progress(what) {
+  return (done, total) => {
+    converting = { what, done, total };
+    if (win && !win.isDestroyed()) win.webContents.send("privacy:progress", converting);
+  };
+}
+
+/** Opens the store of this session's mode. The vault is unlocked when needed. */
+async function openStore() {
+  try {
+    if (mode === "disk") {
+      if (hasSealed(DATA)) {
+        // Turning encryption off did not finish: write the rest back first.
+        const key = storeKey();
+        if (!key) throw new Error("The key of the encrypted store is missing from the vault.");
+        const blobs = openSealed(path.join(DATA, "inbox"), key);
+        await decryptStore(DATA, blobs, progress("decrypt"));
+        blobs.close();
+        vault.remove("storeKey");
+      }
+      store = createDiskStore(DATA);
+      store.ensure();
+      // Messages from before multiple inboxes belong to the first one.
+      if (cfg.inboxes[0]) store.migrateLegacy(cfg.inboxes[0].id, cfg.inboxes[0].name);
+    } else if (mode === "encrypted") {
+      await ensureRam();
+      const key = storeKey();
+      if (!key) throw new Error("The key of the encrypted store is missing from the vault.");
+      const blobs = openSealed(path.join(DATA, "inbox"), key);
+      key.fill(0);
+      // Turning encryption on did not finish: seal the rest first.
+      if (hasPlain(DATA)) await encryptStore(DATA, blobs, progress("encrypt"));
+      store = createBlobStore({ kind: "encrypted", blobs, scratchRoot: ram ? ram.mount : null, dataDir: DATA });
+      store.clearExports();
+    } else {
+      await ensureRam();
+      store = createBlobStore({ kind: "memory", blobs: openMemory(), scratchRoot: ram ? ram.mount : null, dataDir: null });
+    }
+  } finally {
+    converting = null;
+  }
+  for (const i of cfg.inboxes) store.ensureInbox(i.id, i.name);
+  // Unread files on a RAM disk a crash left behind are stored now.
+  if (store.kind === "encrypted" && ram) for (const i of cfg.inboxes) await store.absorb(i.id, new Map());
+  invalidate();
+}
+
+async function closeStore() {
+  if (store) {
+    try {
+      store.clearExports();
+    } catch {
+      // the RAM disk may be gone already
+    }
+    if (store.close) store.close();
+  }
+  store = null;
+  summaries = null;
+  index.rebuild([]);
+  if (mode !== "disk") await dropRam();
+}
+
+function whenIdle() {
+  return new Promise((resolve) => {
+    const tick = () => (busyInboxes.size === 0 && !converting ? resolve() : setTimeout(tick, 200));
+    tick();
+  });
+}
+
+/**
+ * Locks the app (spec 06): the renderer is reloaded, so no message stays in its
+ * page, the store closes (sealed or memory data drops out of this process, the
+ * RAM disk with any open copies is detached), then the vault locks.
+ */
+async function lock() {
+  if (locked || !isProtected() || converting) return false;
+  locked = true;
+  app.setBadgeCount(0);
+  updateMenu();
+  if (win && !win.isDestroyed()) win.webContents.reload();
+  await whenIdle();
+  await closeStore();
+  vault.lock();
+  return true;
+}
+
+async function finishUnlock() {
+  gate.succeed();
+  try {
+    await openStore();
+  } catch (err) {
+    await closeStore();
+    vault.lock();
+    return { ok: false, error: { title: "The messages could not be opened.", detail: "", raw: err && err.message ? err.message : String(err) } };
+  }
+  locked = false;
+  updateMenu();
+  return { ok: true };
+}
+
+const waitError = (ms) => ({
+  ok: false,
+  wait: ms,
+  error: { title: "Too many wrong tries.", detail: `Wait ${Math.ceil(ms / 1000)} seconds, then try again.`, raw: "" },
+});
+
+/** Checks the passphrase against the vault, counting failures (spec 06, decision 1). */
+async function tryPassphrase(fn) {
+  const wait = gate.waitMs();
+  if (wait > 0) return waitError(wait);
+  try {
+    await fn();
+    gate.succeed();
+    return null;
+  } catch (err) {
+    if (!/Wrong passphrase/.test(String(err && err.message))) return { ok: false, error: { title: err.message, detail: "", raw: "" } };
+    const delay = gate.fail();
+    return delay ? waitError(delay) : { ok: false, error: { title: "That passphrase is not right.", detail: "Check for typing mistakes and try again.", raw: "" } };
+  }
+}
+
+function privacyState() {
+  return {
+    storage: cfg.app.storage,
+    mode,
+    sessionNoTrace,
+    locked,
+    protected: isProtected(),
+    vault: vault.exists(),
+    lock: cfg.app.lock,
+    touchIdAvailable: touchIdAvailable(),
+    touchIdReady: Boolean(cfg.app.lock.touchId && touchIdAvailable() && vault.exists() && vault.hasKeychain()),
+    needsRam: mode !== "disk",
+    ramdisk: Boolean(ram),
+    canExport: mode === "disk" || Boolean(ram),
+    pendingDecrypt: mode === "disk" && hasSealed(DATA),
+    storedOnDisk: hasSealed(DATA) || hasPlain(DATA),
+    brokenVault,
+    ackSupported,
+    minPassphrase: MIN_PASSPHRASE,
+    wait: gate.waitMs(),
+  };
+}
+
+function updateMenu() {
+  const m = Menu.getApplicationMenu();
+  const item = m && m.getMenuItemById("lock-now");
+  if (item) item.enabled = isProtected() && !locked;
+}
+
+function buildMenu() {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: app.name,
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { id: "lock-now", label: "Lock Now", accelerator: "CmdOrCtrl+L", click: () => lock() },
+          { type: "separator" },
+          { role: "services" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      { role: "editMenu" },
+      { role: "viewMenu" },
+      { role: "windowMenu" },
+    ]),
+  );
+  updateMenu();
+}
+
+function relaunch(withWizard) {
+  const args = process.argv.slice(1).filter((a) => a !== WIZARD_ARG);
+  if (withWizard) args.push(WIZARD_ARG);
+  app.relaunch({ args });
+  setTimeout(() => app.quit(), 100);
+}
+
+/** The inbox as this session checks it: no-trace mode always leaves messages on the drop (spec 07, decision 3). */
+function asChecked(ib) {
+  return mode === "memory" ? { ...ib, afterRead: "keep", ackFailed: false } : ib;
+}
 const index = createIndex();
 let summaries = null; // cache of store.list over every known inbox
 const busyInboxes = new Set();
@@ -71,24 +349,17 @@ function inboxRows() {
 }
 
 function publicState() {
+  const base = { version: app.getVersion(), privacy: privacyState(), startWizard: process.argv.includes(WIZARD_ARG) };
+  if (locked || !store) return { ...base, locked: true, firstRun: cfg.inboxes.length === 0 };
   return {
+    ...base,
+    locked: false,
     app: cfg.app,
     inboxes: cfg.inboxes,
     rows: inboxRows(),
     firstRun: cfg.inboxes.length === 0,
-    version: app.getVersion(),
-    paths: { store: store.root.inbox, config: config.configFile() },
+    paths: { store: mode === "memory" ? "" : store.root.inbox, config: config.configFile() },
   };
-}
-
-function boot() {
-  const { config: loaded } = config.load();
-  cfg = loaded;
-  store = createDiskStore(app.getPath("userData"));
-  store.ensure();
-  // Messages from before multiple inboxes belong to the first one.
-  if (cfg.inboxes[0]) store.migrateLegacy(cfg.inboxes[0].id, cfg.inboxes[0].name);
-  for (const i of cfg.inboxes) store.ensureInbox(i.id, i.name);
 }
 
 // ---------- window ----------
@@ -108,9 +379,13 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
-      spellcheck: true,
+      spellcheck: mode !== "memory",
+      // No-trace mode: an in-memory session (no "persist:" prefix), so no
+      // cache, storage or cookies of the page reach the disk (spec 07).
+      ...(mode === "memory" ? { partition: "nightside-no-trace" } : {}),
     },
   });
+  harden(win.webContents.session);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.once("ready-to-show", () => {
@@ -120,10 +395,35 @@ function createWindow() {
   win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
 
+/** No remote content: only the app's own files load, and no permission is granted. */
+function harden(ses) {
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    cb({ cancel: !details.url.startsWith("file://") && !details.url.startsWith("devtools://") });
+  });
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+}
+
 // ---------- helpers ----------
+
+const LOCKED = { ok: false, locked: true, error: { title: "Nightside is locked.", detail: "", raw: "" } };
+const isClosed = () => locked || !store || Boolean(converting);
+/** Wraps an IPC handler that touches messages: nothing answers while locked. */
+const open = (fn, closed = LOCKED) => (...args) => (isClosed() ? closed : fn(...args));
+
+function noRamError() {
+  return {
+    ok: false,
+    error: {
+      title: mode === "memory" ? "No-trace mode could not make its memory disk." : "The memory disk for encrypted messages could not be made.",
+      detail: "So that nothing readable is written to this Mac, the app does not check without it. Quit the app and open it again to retry.",
+      raw: ramError || "",
+    },
+  };
+}
 
 function guardInbox(fn) {
   return async (inboxId, ...rest) => {
+    if (isClosed()) return LOCKED;
     const ib = findInbox(String(inboxId));
     if (!ib) return { ok: false, error: { title: "This inbox no longer exists.", detail: "", raw: "" } };
     if (busyInboxes.has(ib.id)) return { ok: false, error: { title: "This inbox is busy.", detail: "Wait for the current check to finish.", raw: "" } };
@@ -187,7 +487,7 @@ function registerIpc() {
     return inbox.verifyInbox({ ...cfg.app, doh }, ib);
   });
 
-  ipcMain.handle("inbox:save", async (_e, input) => {
+  ipcMain.handle("inbox:save", open(async (_e, input) => {
     try {
       const { config: next, inbox: saved } = config.putInbox(cfg, input || {});
       const first = cfg.inboxes.length === 0;
@@ -199,7 +499,8 @@ function registerIpc() {
     } catch (err) {
       return { ok: false, error: { title: err.message, detail: "", raw: "" } };
     }
-  });
+  }));
+
 
   // The inbox that already reads this drop or folder, so the wizard can say so early.
   ipcMain.handle("inbox:duplicate", (_e, input) => {
@@ -208,7 +509,7 @@ function registerIpc() {
     return dup ? { id: dup.id, name: dup.name } : null;
   });
 
-  ipcMain.handle("inbox:remove", async (_e, id, deleteMessages) => {
+  ipcMain.handle("inbox:remove", open(async (_e, id, deleteMessages) => {
     const ib = findInbox(String(id));
     const known = store.knownInboxes().find((k) => k.id === String(id));
     if (!ib && !known) return { ok: false };
@@ -218,7 +519,8 @@ function registerIpc() {
     invalidate();
     updateBadge();
     return { ok: true, state: publicState() };
-  });
+  }));
+
 
   ipcMain.handle("app:setNetwork", (_e, input) => {
     try {
@@ -266,7 +568,7 @@ function registerIpc() {
   });
 
   // scope: { inboxId (or null for all), filter, query }
-  ipcMain.handle("messages:list", (_e, scope = {}) => {
+  ipcMain.handle("messages:list", open((_e, scope = {}) => {
     const all = allSummaries();
     const inboxId = scope.inboxId ? String(scope.inboxId) : null;
     const filter = ["inbox", "starred", "done", "archived", "all"].includes(scope.filter) ? scope.filter : "inbox";
@@ -286,11 +588,11 @@ function registerIpc() {
       terms: scope.query ? terms(String(scope.query)) : [],
       rows: inboxRows(),
     };
-  });
+  }, { items: [], terms: [], rows: [] }));
 
-  ipcMain.handle("messages:get", (_e, inboxId, id) => store.load(String(inboxId), String(id)));
+  ipcMain.handle("messages:get", open((_e, inboxId, id) => store.load(String(inboxId), String(id)), null));
 
-  ipcMain.handle("messages:flags", (_e, refs, flags) => {
+  ipcMain.handle("messages:flags", open((_e, refs, flags) => {
     const clean = {};
     for (const k of ["read", "starred", "done", "archived"]) if (typeof (flags || {})[k] === "boolean") clean[k] = flags[k];
     const out = [];
@@ -305,67 +607,257 @@ function registerIpc() {
     invalidate();
     updateBadge();
     return { ok: true, updated: out, rows: inboxRows() };
-  });
+  }, { ok: false, updated: [], rows: [] }));
 
   // Checks one inbox, or every inbox one after another when inboxId is null.
-  ipcMain.handle("messages:check", async (_e, inboxId) => {
-    const ids = inboxId ? [String(inboxId)] : cfg.inboxes.map((i) => i.id);
-    const results = [];
-    for (const id of ids) {
-      const r = await guardInbox((ib) => inbox.checkInbox(store, cfg.app, ib))(id);
-      results.push({ inboxId: id, name: (findInbox(id) || {}).name || "", ...r });
-      invalidate();
-    }
-    updateBadge();
-    return { results, rows: inboxRows() };
-  });
+  // With no-trace mode on, messages are fetched into memory only and left on
+  // the drop; with it off they are stored (sealed when encryption is on).
+  ipcMain.handle(
+    "messages:check",
+    open(async (_e, inboxId) => {
+      const ids = inboxId ? [String(inboxId)] : cfg.inboxes.map((i) => i.id);
+      if (mode !== "disk" && !ram) return { results: ids.map((id) => ({ inboxId: id, name: (findInbox(id) || {}).name || "", added: [], ...noRamError() })), rows: inboxRows() };
+      const results = [];
+      for (const id of ids) {
+        const r = await guardInbox((ib) => inbox.checkInbox(store, cfg.app, asChecked(ib)))(id);
+        results.push({ inboxId: id, name: (findInbox(id) || {}).name || "", ...r });
+        if (isClosed()) break;
+        invalidate();
+      }
+      if (isClosed()) return { results, rows: [] };
+      updateBadge();
+      return { results, rows: inboxRows() };
+    }, { results: [], rows: [] }),
+  );
 
   ipcMain.handle("messages:waiting", (_e, inboxId) => guardInbox((ib) => inbox.listWaiting(store, cfg.app, ib))(inboxId));
 
   ipcMain.handle("messages:reply", (_e, inboxId, id, text, tokens) =>
     guardInbox(async (ib) => {
       const files = (Array.isArray(tokens) ? tokens : []).map((t) => picked.get(String(t))).filter(Boolean);
+      if (mode !== "disk" && !ram) return noRamError();
       const r = await inbox.sendReply(store, cfg.app, ib, String(id), String(text || ""), files);
       invalidate();
       return r;
     })(inboxId),
   );
 
-  ipcMain.handle("files:image", (_e, inboxId, id, part) => store.imageDataUrl(String(inboxId), String(id), Number(part)));
-  ipcMain.handle("files:text", (_e, inboxId, id, part) => store.textPreview(String(inboxId), String(id), Number(part)));
-  ipcMain.handle("files:reveal", (_e, inboxId, id, part) => {
-    const p = store.attachmentPath(String(inboxId), String(id), Number(part));
-    if (!p) return false;
-    shell.showItemInFolder(p);
-    return true;
-  });
+  // Burn after reading (spec 08).
+  ipcMain.handle("messages:burn", (_e, inboxId, id) =>
+    guardInbox(async (ib) => {
+      const r = await inbox.burnMessage(store, cfg.app, asChecked(ib), String(id));
+      invalidate();
+      updateBadge();
+      return { ...r, rows: inboxRows() };
+    })(inboxId),
+  );
+
+  ipcMain.handle("files:image", open((_e, inboxId, id, part) => store.imageDataUrl(String(inboxId), String(id), Number(part)), null));
+  ipcMain.handle("files:text", open((_e, inboxId, id, part) => store.textPreview(String(inboxId), String(id), Number(part)), null));
+  // With the encrypted or memory store, Preview and Finder get a plain copy
+  // on the RAM disk, removed when the app locks or quits (specs 05 and 07).
+  // Without a RAM disk they are refused, never written to the SSD.
+  async function plainCopy(inboxId, id, part) {
+    if (!store.exportCopy) return null;
+    try {
+      return await store.exportCopy(String(inboxId), String(id), Number(part));
+    } catch {
+      return null;
+    }
+  }
+  ipcMain.handle(
+    "files:reveal",
+    open(async (_e, inboxId, id, part) => {
+      const p = await plainCopy(inboxId, id, part);
+      if (!p) return { ok: false };
+      shell.showItemInFolder(p);
+      return { ok: true, temporary: store.kind !== "disk" };
+    }),
+  );
   // Opens images and PDFs in Preview, which runs no scripts. Nothing else is
   // ever opened by the app: other files are shown in Finder.
-  ipcMain.handle("files:open", async (_e, inboxId, id, part) => {
-    const info = store.attachmentInfo(String(inboxId), String(id), Number(part));
-    const p = store.attachmentPath(String(inboxId), String(id), Number(part));
-    if (!info || !p) return false;
-    if (!info.risky && (info.kind === "image" || info.kind === "pdf")) return openWithPreview(p);
-    shell.showItemInFolder(p);
-    return true;
-  });
+  ipcMain.handle(
+    "files:open",
+    open(async (_e, inboxId, id, part) => {
+      const info = store.attachmentInfo(String(inboxId), String(id), Number(part));
+      if (!info) return { ok: false };
+      const p = await plainCopy(inboxId, id, part);
+      if (!p) return { ok: false };
+      if (!info.risky && (info.kind === "image" || info.kind === "pdf")) await openWithPreview(p);
+      else shell.showItemInFolder(p);
+      return { ok: true, temporary: store.kind !== "disk" };
+    }),
+  );
 
   ipcMain.handle("clipboard:write", (_e, text) => {
     clipboard.writeText(String(text || "").slice(0, 4096));
     return true;
   });
   ipcMain.handle("app:openDocs", () => shell.openExternal(DOCS_URL));
-  ipcMain.handle("store:reveal", () => shell.openPath(store.root.inbox));
+  ipcMain.handle(
+    "store:reveal",
+    open(() => (mode === "memory" ? false : shell.openPath(store.root.inbox))),
+  );
+
+  // ---------- privacy ----------
+
+  ipcMain.handle("lock:now", () => lock());
+
+  ipcMain.handle("lock:passphrase", async (_e, passphrase) => {
+    if (!locked) return { ok: true };
+    if (brokenVault) return { ok: false, error: { title: "The vault file is missing.", detail: "The encrypted messages cannot be opened without it.", raw: "" } };
+    const bad = await tryPassphrase(() => vault.unlock(String(passphrase || "")));
+    return bad || finishUnlock();
+  });
+
+  ipcMain.handle("lock:touchId", async () => {
+    if (!locked) return { ok: true };
+    if (!privacyState().touchIdReady) return { ok: false, error: { title: "Touch ID is not set up.", detail: "Use your passphrase.", raw: "" } };
+    try {
+      await systemPreferences.promptTouchID("unlock Nightside");
+    } catch {
+      return { ok: false, cancelled: true };
+    }
+    try {
+      vault.unlockWithKeychain(keychain);
+    } catch (err) {
+      return { ok: false, error: { title: err.message, detail: "", raw: "" } };
+    }
+    return finishUnlock();
+  });
+
+  const fail = (title, detail = "") => ({ ok: false, error: { title, detail, raw: "" } });
+
+  /** Makes the vault, or unlocks it, so a privacy setting can use it. */
+  async function readyVault(passphrase, confirm) {
+    if (!vault.exists()) {
+      const p = String(passphrase || "");
+      if (p.length < MIN_PASSPHRASE) return fail(`Use a passphrase of at least ${MIN_PASSPHRASE} characters.`, "A few ordinary words in a row are easy to remember and hard to guess.");
+      if (p !== String(confirm || "")) return fail("The two passphrases are not the same.", "Type the same passphrase in both fields.");
+      await vault.create(p);
+      return null;
+    }
+    if (vault.isUnlocked()) return null;
+    return tryPassphrase(() => vault.unlock(String(passphrase || "")));
+  }
+
+  ipcMain.handle(
+    "privacy:encryption",
+    open(async (_e, input) => {
+      const on = Boolean(input && input.on);
+      if (on) {
+        if (mode !== "disk") return fail("Turn off no-trace mode first.", "No-trace mode keeps nothing on this Mac, so there is nothing to encrypt.");
+        const bad = await readyVault(input.passphrase, input.confirm);
+        if (bad) return bad;
+        if (!(await ensureRam())) return { ...noRamError(), error: { ...noRamError().error, title: "Encryption needs a memory disk, and this Mac could not make one." } };
+        if (!vault.get("storeKey")) vault.set("storeKey", crypto.randomBytes(32).toString("base64"));
+        cfg = config.setApp(cfg, { ...cfg.app, storage: "encrypted" });
+        await whenIdle();
+        await closeStore();
+        mode = "encrypted";
+      } else {
+        if (mode !== "encrypted") return fail("Encryption is already off.");
+        const bad = await tryPassphrase(() => vault.verify(String(input.passphrase || "")));
+        if (bad) return bad;
+        cfg = config.setApp(cfg, { ...cfg.app, storage: "disk" });
+        await whenIdle();
+        await closeStore();
+        mode = "disk";
+      }
+      try {
+        await openStore();
+      } catch (err) {
+        return { ok: false, error: { title: "The messages could not be converted.", detail: "Nothing was lost. Quit the app and open it again to finish.", raw: err.message } };
+      }
+      updateMenu();
+      return { ok: true, state: publicState() };
+    }),
+  );
+
+  ipcMain.handle(
+    "privacy:lock",
+    open(async (_e, input) => {
+      const want = {
+        enabled: cfg.app.storage === "encrypted" ? true : Boolean(input && input.enabled),
+        touchId: Boolean(input && input.touchId),
+        idleMinutes: Number(input && input.idleMinutes) || 0,
+      };
+      if (!config.IDLE_MINUTES.includes(want.idleMinutes)) return fail("Choose when the app locks.");
+      if (want.enabled && !vault.isUnlocked()) {
+        const bad = await readyVault(input.passphrase, input.confirm);
+        if (bad) return bad;
+      }
+      if (want.enabled && want.touchId && !(cfg.app.lock.touchId && vault.hasKeychain())) {
+        if (!touchIdAvailable()) return fail("Touch ID is not available on this Mac.");
+        try {
+          await systemPreferences.promptTouchID("use Touch ID to unlock Nightside");
+        } catch {
+          return fail("Touch ID was not turned on.", "The fingerprint check was cancelled.");
+        }
+        vault.enableKeychain(keychain);
+      }
+      if ((!want.enabled || !want.touchId) && vault.isUnlocked() && vault.hasKeychain()) vault.disableKeychain();
+      if (!want.enabled) want.touchId = false;
+      cfg = config.setApp(cfg, { ...cfg.app, lock: want });
+      updateMenu();
+      return { ok: true, state: publicState() };
+    }),
+  );
+
+  // Switching to or from no-trace mode restarts the app, so the window opens
+  // with the right kind of session (spec 07, decision 4).
+  ipcMain.handle(
+    "privacy:noTrace",
+    open(async (_e, input) => {
+      const on = Boolean(input && input.on);
+      if (on) {
+        if (input.deleteStored) {
+          await whenIdle();
+          if (mode !== "memory") await closeStore();
+          await wipeStore(DATA);
+          if (vault.isUnlocked()) vault.remove("storeKey");
+        }
+        cfg = config.setApp(cfg, { ...cfg.app, storage: "memory" });
+      } else {
+        const back = hasSealed(DATA) && vault.exists() ? "encrypted" : "disk";
+        cfg = config.setApp(cfg, { ...cfg.app, storage: back });
+      }
+      if (cfg.app.storage !== mode || (on && input.deleteStored && mode !== "memory")) {
+        relaunch(Boolean(input.wizard));
+        return { ok: true, restarting: true };
+      }
+      return { ok: true, state: publicState() };
+    }),
+  );
 }
 
-app.whenReady().then(() => {
-  // No remote content: only the app's own files load, and no permission is granted.
-  session.defaultSession.webRequest.onBeforeRequest((details, cb) => {
-    cb({ cancel: !details.url.startsWith("file://") && !details.url.startsWith("devtools://") });
-  });
-  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
-  boot();
+app.whenReady().then(async () => {
+  harden(session.defaultSession);
+  try {
+    keychainReady = Boolean(await safeStorage.isAsyncEncryptionAvailable());
+  } catch {
+    keychainReady = false;
+  }
+  // The app asks for the passphrase first when one guards it, when the store
+  // is encrypted, and when turning encryption off has to be finished.
+  locked = brokenVault || isProtected() || (mode === "disk" && hasSealed(DATA) && vault.exists());
+  if (!locked) {
+    try {
+      await openStore();
+    } catch (err) {
+      console.error(`nightside: ${err.message}`);
+    }
+  }
+  cli.supportsAck().then((v) => (ackSupported = v));
   registerIpc();
+  buildMenu();
+  // Locks on sleep, on screen lock (spec 06) and after the idle time.
+  powerMonitor.on("suspend", () => lock());
+  powerMonitor.on("lock-screen", () => lock());
+  setInterval(() => {
+    const m = cfg.app.lock.idleMinutes;
+    if (m > 0 && !locked && isProtected() && powerMonitor.getSystemIdleTime() >= m * 60) lock();
+  }, 15000);
   // The packaged app takes its icon from the bundle; in development, show
   // the Nightside icon in the dock instead of the Electron one.
   if (process.platform === "darwin" && !app.isPackaged) app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png"));
@@ -396,3 +888,23 @@ app.on("web-contents-created", (_e, contents) => {
 });
 
 app.on("window-all-closed", () => app.quit());
+
+// Nothing plain outlives the app: open copies go with the RAM disk. The
+// detach is asynchronous (see ramdisk.js), so quitting waits for it.
+let quitting = false;
+app.on("will-quit", (e) => {
+  if (quitting) return;
+  quitting = true;
+  e.preventDefault();
+  (async () => {
+    try {
+      // A conversion or a check finishes first, so nothing is left half written.
+      await whenIdle();
+      await closeStore();
+      await dropRam();
+    } finally {
+      vault.lock();
+      app.exit(0);
+    }
+  })();
+});

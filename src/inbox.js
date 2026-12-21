@@ -81,7 +81,50 @@ async function checkInbox(store, app, inbox) {
   const r = await cli.run(["inbox", ...where(app, inbox), "--out-dir", store.stagingDir(inbox.id), "--key", inbox.keyFile, ...after]);
   // Store whatever was written, even when the run ended with an error.
   const added = await store.absorb(inbox.id, parseManifests(r.stdout));
+  if (r.code === 0) await flushPendingAcks(store, app, inbox);
   return r.code === 0 ? { ok: true, added } : { ...fail(r.error), added };
+}
+
+// ---------- burn after reading (docs/specs/08-burn-after-reading.md) ----------
+
+/** Asks the drop to delete one message. Only with a command line that can. */
+async function ackOne(app, inbox, id) {
+  const r = await cli.run(["inbox", ...where(app, inbox), "--key", inbox.keyFile, "--ack", id], { timeoutMs: 120000 });
+  return r.code === 0;
+}
+
+/** Acknowledges the burns that could not reach the drop before. */
+async function flushPendingAcks(store, app, inbox) {
+  if (inbox.source !== "drop" || !(await cli.supportsAck())) return;
+  const list = store.pendingAcks();
+  const mine = list.filter((p) => p.inboxId === inbox.id);
+  if (!mine.length) return;
+  const left = list.filter((p) => p.inboxId !== inbox.id);
+  for (const p of mine) if (!(await ackOne(app, inbox, p.id))) left.push(p);
+  store.setPendingAcks(left);
+}
+
+/**
+ * Burns one message: deleted on this Mac (or from this session), and from
+ * where it came when that can be done. Returns { ok, drop } where drop says
+ * what happened to the copy at the source:
+ *   deleted   the drop (or shared folder) deleted it
+ *   pending   the drop could not be reached; it is asked again after the next check
+ *   gone      the drop already deleted it when it was read
+ *   expires   this command line cannot delete one message; it expires on its own
+ */
+async function burnMessage(store, app, inbox, id) {
+  if (!(await store.deleteMessage(inbox.id, id))) return fail("message not found");
+  if (inbox.source === "folder") {
+    // A shared folder is its own drop: its copy is a file the app may remove.
+    if (path.isAbsolute(inbox.folder)) await fsp.rm(path.join(inbox.folder, `${id}.nightside`), { force: true });
+    return { ok: true, drop: "deleted" };
+  }
+  if (inbox.afterRead === "delete") return { ok: true, drop: "gone" };
+  if (!(await cli.supportsAck())) return { ok: true, drop: "expires" };
+  if (await ackOne(app, inbox, id)) return { ok: true, drop: "deleted" };
+  store.setPendingAcks([...store.pendingAcks(), { inboxId: inbox.id, id }]);
+  return { ok: true, drop: "pending" };
 }
 
 /** How many messages wait on the drop, without fetching any. */
@@ -136,20 +179,13 @@ async function sendReply(store, app, inbox, id, text, files = []) {
   }
   const body = String(text || "");
   if (!body.trim()) return { ok: false, error: { title: "The reply is empty.", detail: "", raw: "" } };
-  const msgFile = path.join(store.outgoingDir(), `${id}.txt`);
-  await fsp.writeFile(msgFile, body, { mode: 0o600 });
+  // The reply text goes on standard input, so it is never written to a file.
+  const target = await store.replyDir(inbox.id, id);
   try {
-    const r = await cli.run([
-      "reply",
-      ...where(app, inbox),
-      "--to-message",
-      store.messageDir(inbox.id, id),
-      "--key",
-      inbox.keyFile,
-      "--message",
-      msgFile,
-      ...files.flatMap((f) => ["--file", f]),
-    ]);
+    const r = await cli.run(
+      ["reply", ...where(app, inbox), "--to-message", target.dir, "--key", inbox.keyFile, "--message", "-", ...files.flatMap((f) => ["--file", f])],
+      { stdin: body },
+    );
     if (r.code !== 0) return fail(r.error);
     const record = {
       sentAt: new Date().toISOString(),
@@ -160,8 +196,8 @@ async function sendReply(store, app, inbox, id, text, files = []) {
     store.writeReply(inbox.id, id, record);
     return { ok: true, reply: record };
   } finally {
-    await fsp.rm(msgFile, { force: true });
+    await target.cleanup();
   }
 }
 
-module.exports = { parseManifests, checkInbox, listWaiting, keyFingerprint, verifyInbox, sendReply };
+module.exports = { parseManifests, checkInbox, listWaiting, keyFingerprint, verifyInbox, sendReply, burnMessage };

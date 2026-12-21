@@ -36,6 +36,20 @@ copy expires on its own."
 
 1. Wait for `inbox --ack ID` in the CLI; never sign drop requests in the app.
 2. No undo, no trash folder.
+3. The confirm sheet says what really happens to the drop copy: "deleted from the drop and from
+   this Mac" only when the command line can acknowledge one message; otherwise it says the drop
+   copy expires on its own, or that the drop already deleted it (inboxes set to delete after
+   reading), or that it goes from the shared folder.
+4. Whether the command line can acknowledge one message is read once from `nightside inbox
+   --help` (an `--ack ID` option). CLI 1.0 cannot, so Burn deletes locally. Once a CLI with
+   `--ack ID` is installed, Burn acknowledges at once; if the drop cannot be reached, the id is
+   kept as a pending acknowledgement (in the store: plain, sealed or in memory) and sent after the
+   next successful check. This path is built but cannot be tested until the CLI ships it.
+5. Folder inboxes: the shared folder is the drop, so Burn also removes `<id>.nightside` from it
+   when the file is still there.
+6. A burned message keeps its `stored` marker (or its id, sealed, with 05), so the command line
+   does not fetch it again while the drop still holds it.
+7. Shift+Delete and Shift+Backspace both burn the open message.
 
 ## Done when
 

@@ -88,4 +88,19 @@ function run(args, opts = {}) {
   });
 }
 
-module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs };
+let ackSupport = null;
+
+/**
+ * Whether this command line can acknowledge one message alone
+ * ('nightside inbox --ack ID', docs/specs/08-burn-after-reading.md). CLI 1.0
+ * cannot. Asked once, from its own help text.
+ */
+async function supportsAck() {
+  if (ackSupport === null) {
+    const r = await run(["inbox", "--help"], { timeoutMs: 20000 });
+    ackSupport = /--ack\s+ID\b/.test(r.stdout + r.stderr);
+  }
+  return ackSupport;
+}
+
+module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs, supportsAck };

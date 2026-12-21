@@ -125,6 +125,7 @@ select:focus-visible,
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 textarea,
 select {
@@ -139,6 +140,7 @@ select {
 }
 
 input[type="text"]:focus,
+input[type="password"]:focus,
 input[type="number"]:focus,
 textarea:focus,
 select:focus {
@@ -1798,4 +1800,131 @@ body.signalling .signal,
 body.arrived .signal {
   overflow: visible;
   padding: 0 4px;
+}
+
+/* ---------- phase 2: privacy ---------- */
+
+.no-trace-band {
+  background: #0b3a3c;
+  border-bottom: 1px solid var(--teal);
+  color: var(--mint);
+  font-size: 12px;
+  text-align: center;
+  padding: 4px 18px;
+}
+
+.lock {
+  display: grid;
+  place-items: center;
+  padding: 30px;
+  overflow-y: auto;
+}
+
+.lock-card {
+  width: min(380px, 100%);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.lock-card .lead {
+  margin: 0;
+}
+
+.lock-form {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+
+.lock-form input {
+  width: 100%;
+}
+
+.progress {
+  width: 100%;
+  max-width: 420px;
+}
+
+.progress .hint {
+  margin: 0 0 6px;
+}
+
+.bar-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar-track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--mint);
+  transition: width 0.2s var(--ease);
+}
+
+.keep-choice {
+  border: 0;
+  padding: 0;
+  margin: 6px 0 0;
+  width: 100%;
+  text-align: left;
+}
+
+.keep-choice legend {
+  color: var(--butter);
+  font-weight: 650;
+  margin-bottom: 8px;
+}
+
+.keep-choice .hint {
+  margin: 6px 0 0;
+}
+
+.detail {
+  position: relative;
+}
+
+.burn-sat {
+  position: absolute;
+  top: 40px;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.burn-sat.fly {
+  animation: burn-fly 0.7s cubic-bezier(0.5, 0, 0.9, 0.4) forwards;
+}
+
+.message.burning {
+  transition: opacity 0.4s var(--ease), transform 0.4s var(--ease);
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+@keyframes burn-fly {
+  from { transform: translate(-50%, 0) rotate(0); opacity: 1; }
+  to { transform: translate(60vw, -120px) rotate(-25deg); opacity: 0.2; }
+}
+
+.pass-fields {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  text-align: left;
+}
+
+.pass-fields input {
+  width: 100%;
+}
+
+#priv-notrace-notes {
+  margin-top: 12px;
 }

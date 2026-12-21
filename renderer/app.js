@@ -176,8 +176,8 @@ function confirmDialog({ title, text, ok, danger, extra }) {
 // ---------- views ----------
 
 function showView(name) {
-  for (const v of ["welcome", "wizard", "inbox", "settings"]) $(`view-${v}`).hidden = v !== name;
-  $("bar-actions").hidden = name === "welcome" || name === "wizard";
+  for (const v of ["lock", "welcome", "wizard", "inbox", "settings"]) $(`view-${v}`).hidden = v !== name;
+  $("bar-actions").hidden = name === "welcome" || name === "wizard" || name === "lock";
   $("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
   if (name !== "inbox") showError(null);
 }
@@ -478,11 +478,20 @@ function fileTile(m, a) {
   };
   if (!a.risky && a.kind === "image" && a.preview) btn("View", () => openImage(m, a));
   if (!a.risky && a.kind === "text") btn("View", () => openText(m, a));
-  if (!a.risky && (a.kind === "image" || a.kind === "pdf")) btn("Open in Preview", () => api.open(m.inboxId, m.id, a.part));
-  btn("Show in Finder", () => api.reveal(m.inboxId, m.id, a.part));
+  // With the encrypted or memory store these make a plain copy in memory;
+  // without a memory disk they are not offered at all.
+  if (st.privacy.canExport) {
+    if (!a.risky && (a.kind === "image" || a.kind === "pdf")) btn("Open in Preview", () => openFile(api.open, m.inboxId, m.id, a.part));
+    btn("Show in Finder", () => openFile(api.reveal, m.inboxId, m.id, a.part));
+  }
   info.append(actions);
   li.append(thumb, info);
   return li;
+}
+
+async function openFile(fn, inboxId, id, part) {
+  const r = await fn(inboxId, id, part);
+  if (r && r.temporary) setStatus("Opened a temporary copy kept in memory. It is removed when the app locks or quits.");
 }
 
 // ---------- lightbox ----------
@@ -495,7 +504,8 @@ async function openImage(m, a) {
   $("lightbox-text").hidden = true;
   $("lightbox-img").hidden = false;
   $("lightbox-img").src = (await api.image(m.inboxId, m.id, a.part)) || "";
-  $("lightbox-open").hidden = false;
+  $("lightbox-open").hidden = !st.privacy.canExport;
+  $("lightbox-finder").hidden = !st.privacy.canExport;
   $("lightbox").hidden = false;
   $("lightbox-close").focus();
 }
@@ -509,6 +519,7 @@ async function openText(m, a) {
   $("lightbox-text").hidden = false;
   $("lightbox-text").textContent = t ? t.text + (t.truncated ? "\n\n[The rest of the file is not shown.]" : "") : "";
   $("lightbox-open").hidden = true;
+  $("lightbox-finder").hidden = !st.privacy.canExport;
   $("lightbox").hidden = false;
   $("lightbox-close").focus();
 }
@@ -658,6 +669,7 @@ function startWizard(returnTo) {
   $("wiz-every").value = "0";
   $("wiz-key-chosen").hidden = true;
   $("wiz-key-warn").hidden = true;
+  $("wiz-notrace-hint").hidden = st.privacy.mode !== "memory";
   showView("wizard");
   gotoStep(0);
 }
@@ -891,7 +903,17 @@ async function openSettings(pane) {
   paintNetDoh();
   $("net-error").hidden = true;
   $("net-note").textContent = "";
+  const pm = st.privacy.mode;
+  $("store-lead").textContent =
+    pm === "memory"
+      ? "No-trace mode: messages are kept in memory only, and nothing from this session is stored on this Mac."
+      : pm === "encrypted"
+        ? "Messages are kept on this Mac, sealed with your passphrase. The files in this folder cannot be read without it."
+        : "Messages are kept on this Mac, one folder each. Back the folder up; the app never deletes anything in it unless you remove an inbox and ask it to.";
+  $("store-path").hidden = pm === "memory";
+  $("open-store").hidden = pm === "memory";
   $("store-path").textContent = st.paths.store;
+  paintPrivacy();
   $("config-path").textContent = st.paths.config;
   $("app-version").textContent = `Nightside Client ${st.version}`;
   showView("settings");
@@ -971,6 +993,7 @@ function openEdit(ib) {
   $("edit-every").value = every;
   $("edit-error").hidden = true;
   $("edit-note").textContent = "";
+  $("edit-notrace-hint").hidden = st.privacy.mode !== "memory";
   editSync();
   showPane("edit");
 }
@@ -1073,6 +1096,321 @@ async function saveNetwork(e) {
   $("net-note").textContent = "Saved";
 }
 
+// ---------- privacy (specs 05, 06, 07) ----------
+
+function paintBand() {
+  $("no-trace-band").hidden = !st || st.privacy.mode !== "memory";
+}
+
+function progressText(p) {
+  const what = p.what === "encrypt" ? "Encrypting messages" : "Decrypting messages";
+  return p.total ? `${what}: ${p.done} of ${p.total}` : `${what}...`;
+}
+
+function paintProgress(p) {
+  for (const k of ["lock", "priv"]) {
+    $(`${k}-progress`).hidden = !p;
+    if (!p) continue;
+    $(`${k}-progress-text`).textContent = progressText(p);
+    $(`${k}-progress-bar`).style.width = `${p.total ? Math.round((100 * p.done) / p.total) : 0}%`;
+  }
+}
+
+/**
+ * Asks for the passphrase in the in-page dialog. create: two fields, for a new
+ * one. Returns { passphrase, confirm } or null. The fields are emptied at once.
+ */
+async function askPassphrase({ title, text, ok, create, danger }) {
+  const box = el("div", "pass-fields");
+  const field = (label) => {
+    const l = el("label", "field-label", label);
+    const input = el("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        $("dialog-ok").click();
+      }
+    });
+    box.append(l, input);
+    return input;
+  };
+  const one = field(create ? "New passphrase" : "Passphrase");
+  const two = create ? field("The same passphrase again") : null;
+  setTimeout(() => one.focus(), 30);
+  const yes = await confirmDialog({ title, text, ok, danger, extra: box });
+  const out = yes ? { passphrase: one.value, confirm: two ? two.value : "" } : null;
+  one.value = "";
+  if (two) two.value = "";
+  box.remove();
+  return out;
+}
+
+const CREATE_TEXT =
+  "Choose a passphrase of at least 10 characters. A few ordinary words in a row work well. If you forget it, your messages cannot be opened by anyone, not you and not us: there is no way to recover it.";
+
+/** The passphrase a privacy change needs, or {} when the vault is already open. */
+async function passphraseFor(title, ok) {
+  const p = st.privacy;
+  if (!p.vault) return askPassphrase({ title, text: CREATE_TEXT, ok, create: true });
+  if (!p.protected) return askPassphrase({ title, text: "Enter your passphrase.", ok });
+  return {};
+}
+
+function privError(r) {
+  $("priv-error").textContent = r && r.error ? `${r.error.title} ${r.error.detail || ""}`.trim() : "";
+  $("priv-error").hidden = !(r && r.error);
+  $("priv-note").textContent = "";
+}
+
+function privDone(r) {
+  if (!r || !r.ok) {
+    privError(r);
+    paintPrivacy();
+    return false;
+  }
+  if (r.state) st = r.state;
+  privError(null);
+  $("priv-note").textContent = r.restarting ? "Restarting..." : "Saved";
+  paintPrivacy();
+  return true;
+}
+
+function paintPrivacy() {
+  const p = st.privacy;
+  const noTrace = p.storage === "memory";
+  for (const r of document.querySelectorAll('input[name="priv-keep"]')) r.checked = r.value === (noTrace ? "notrace" : "keep");
+  $("priv-option-note").hidden = !p.sessionNoTrace;
+  $("priv-notrace-notes").hidden = !(noTrace || p.sessionNoTrace);
+  $("priv-encrypt-box").hidden = p.mode === "memory";
+  $("priv-encrypt").checked = p.mode === "encrypted";
+  $("priv-lock").checked = p.lock.enabled && p.vault;
+  $("priv-lock").disabled = p.mode === "encrypted";
+  $("priv-lock-forced").hidden = p.mode !== "encrypted";
+  $("priv-lock-plain").hidden = !(p.lock.enabled && p.mode === "disk");
+  $("priv-touchid-row").hidden = !p.touchIdAvailable;
+  $("priv-touchid").checked = p.touchIdReady;
+  $("priv-touchid").disabled = !p.lock.enabled;
+  $("priv-idle").value = String(p.lock.idleMinutes);
+  $("priv-idle").disabled = !p.lock.enabled;
+  paintBand();
+}
+
+async function changeKeep() {
+  const want = (document.querySelector('input[name="priv-keep"]:checked') || {}).value;
+  const p = st.privacy;
+  if (want === "notrace") {
+    let deleteStored = false;
+    const box = el("div", "choice-cards stack");
+    if (p.storedOnDisk) {
+      for (const [value, title, small, checked] of [
+        ["leave", "Leave the stored messages", "They stay on this Mac as they are, and come back when you choose Keep again.", true],
+        ["delete", "Delete the stored messages", "Every message stored on this Mac is deleted. This cannot be undone.", false],
+      ]) {
+        const label = el("label", "choice-card");
+        const input = el("input");
+        input.type = "radio";
+        input.name = "notrace-stored";
+        input.value = value;
+        input.checked = checked;
+        const span = el("span");
+        span.append(el("b", "", title), el("small", "", small));
+        label.append(input, span);
+        box.append(label);
+      }
+    }
+    const ok = await confirmDialog({
+      title: "Switch to no-trace mode?",
+      text: "Messages will be read from memory and nothing will be stored. The app restarts to switch.",
+      ok: "Switch and restart",
+      extra: p.storedOnDisk ? box : null,
+    });
+    if (!ok) return paintPrivacy();
+    deleteStored = (box.querySelector("input:checked") || {}).value === "delete";
+    if (deleteStored) {
+      const sure = await confirmDialog({ title: "Delete every stored message?", text: "This cannot be undone.", ok: "Delete", danger: true });
+      if (!sure) return paintPrivacy();
+    }
+    privDone(await api.setNoTrace({ on: true, deleteStored }));
+  } else {
+    const ok = await confirmDialog({ title: "Keep messages on this Mac?", text: "From now on, messages you check are stored on this Mac. The app restarts to switch.", ok: "Switch and restart" });
+    if (!ok) return paintPrivacy();
+    privDone(await api.setNoTrace({ on: false }));
+  }
+}
+
+async function changeEncryption() {
+  const on = $("priv-encrypt").checked;
+  let pass;
+  if (on) {
+    pass = st.privacy.vault && st.privacy.protected
+      ? (await confirmDialog({ title: "Encrypt the messages on this Mac?", text: "Every stored message is sealed with your passphrase. This takes a moment.", ok: "Encrypt" })) && {}
+      : await passphraseFor("Encrypt the messages on this Mac", "Encrypt");
+  } else {
+    pass = await askPassphrase({
+      title: "Turn off encryption?",
+      text: "Your messages will be readable on disk again, by anyone who gets a copy of it. Enter your passphrase to decrypt them.",
+      ok: "Decrypt",
+      danger: true,
+    });
+  }
+  if (!pass) return paintPrivacy();
+  for (const i of document.querySelectorAll("#settings-menu button, [data-pane=privacy] input, [data-pane=privacy] select")) i.disabled = true;
+  try {
+    privDone(await api.setEncryption({ on, ...pass }));
+  } finally {
+    paintProgress(null);
+    for (const i of document.querySelectorAll("#settings-menu button, [data-pane=privacy] input, [data-pane=privacy] select")) i.disabled = false;
+    paintPrivacy();
+  }
+}
+
+async function changeLock() {
+  const p = st.privacy;
+  const enabled = $("priv-lock").checked;
+  let pass = {};
+  if (enabled && !p.lock.enabled) {
+    pass = await passphraseFor("Lock the app with a passphrase", "Turn on");
+    if (!pass) return paintPrivacy();
+  }
+  privDone(await api.setLock({ enabled, touchId: enabled && $("priv-touchid").checked, idleMinutes: Number($("priv-idle").value) || 0, ...pass }));
+}
+
+// ---------- lock screen ----------
+
+let waitTimer = null;
+
+function lockMessage(text) {
+  $("lock-error").textContent = text || "";
+  $("lock-error").hidden = !text;
+}
+
+function lockWait(ms) {
+  clearInterval(waitTimer);
+  const until = Date.now() + ms;
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    $("lock-unlock").disabled = left > 0;
+    if (left > 0) lockMessage(`Too many wrong tries. Wait ${left} seconds, then try again.`);
+    else {
+      lockMessage("");
+      clearInterval(waitTimer);
+    }
+  };
+  tick();
+  waitTimer = setInterval(tick, 500);
+}
+
+function showPassForm() {
+  $("lock-form").hidden = false;
+  $("lock-use-pass").hidden = true;
+  setTimeout(() => $("lock-pass").focus(), 30);
+}
+
+function showLock() {
+  const p = st.privacy;
+  showView("lock");
+  $("lock-lead").textContent = p.brokenVault
+    ? "The vault file is missing, so the encrypted messages cannot be opened."
+    : p.pendingDecrypt
+      ? "Enter your passphrase to finish turning encryption off."
+      : p.touchIdReady
+        ? "Unlock with Touch ID, or use your passphrase."
+        : "Enter your passphrase to open your messages.";
+  $("lock-touchid").hidden = !p.touchIdReady;
+  $("lock-use-pass").hidden = !p.touchIdReady;
+  $("lock-form").hidden = p.touchIdReady;
+  if (!p.touchIdReady) showPassForm();
+  if (p.wait > 0) lockWait(p.wait);
+}
+
+async function unlockWithPassphrase(e) {
+  e.preventDefault();
+  const pass = $("lock-pass").value;
+  $("lock-pass").value = "";
+  if (!pass) return;
+  $("lock-unlock").disabled = true;
+  lockMessage("");
+  const r = await api.unlock(pass);
+  if (r.ok) return start();
+  $("lock-unlock").disabled = false;
+  paintProgress(null);
+  if (r.wait) lockWait(r.wait);
+  else lockMessage(`${r.error.title} ${r.error.detail || ""}`.trim());
+  $("lock-pass").focus();
+}
+
+async function unlockWithTouchId() {
+  const r = await api.unlockTouchId();
+  if (r.ok) return start();
+  // Cancelled or failed: the passphrase always works.
+  showPassForm();
+  if (!r.cancelled && r.error) lockMessage(r.error.title);
+}
+
+// ---------- burn after reading (spec 08) ----------
+
+function burnText(ib) {
+  const end = " This cannot be undone.";
+  if (st.privacy.mode === "memory") {
+    return ib && ib.source === "folder"
+      ? `It is removed from this session and from the shared folder.${end}`
+      : `It is removed from this session. The copy on the drop expires on its own, so it can show again in a later session until then.${end}`;
+  }
+  if (ib && ib.source === "folder") return `It is deleted from this Mac and from the shared folder.${end}`;
+  if (ib && ib.afterRead === "delete") return `It is deleted from this Mac. The drop already deleted its copy when the message arrived.${end}`;
+  if (st.privacy.ackSupported) return `It is deleted from the drop and from this Mac.${end}`;
+  return `It is deleted from this Mac. This app cannot delete the copy on the drop yet: it expires on its own.${end}`;
+}
+
+function burnDone(drop) {
+  const here = st.privacy.mode === "memory" ? "this session" : "this Mac";
+  if (drop === "deleted") return `Burned: deleted from the drop and from ${here}.`;
+  if (drop === "pending") return `Deleted from ${here}. The drop is asked to delete its copy at the next check.`;
+  if (drop === "gone") return `Deleted from ${here}. The drop had already deleted its copy.`;
+  return `Deleted from ${here}. The drop copy expires on its own.`;
+}
+
+/** The satellite flies off the edge of the message pane. Skipped with reduced motion. */
+function flyAway() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+  const sat = $("burn-sat");
+  sat.hidden = false;
+  sat.classList.add("fly");
+  $("message").classList.add("burning");
+  return new Promise((resolve) =>
+    setTimeout(() => {
+      sat.classList.remove("fly");
+      sat.hidden = true;
+      $("message").classList.remove("burning");
+      resolve();
+    }, 700),
+  );
+}
+
+async function burn() {
+  if (!current || selected.size !== 1) return;
+  const m = current;
+  const ib = (st.inboxes || []).find((i) => i.id === m.inboxId);
+  const ok = await confirmDialog({ title: "Burn this message?", text: burnText(ib), ok: "Burn", danger: true });
+  if (!ok) return;
+  const r = await api.burn(m.inboxId, m.id);
+  if (!r.ok) {
+    showError(r.error);
+    return;
+  }
+  st.rows = r.rows;
+  await flyAway();
+  selected.delete(refOf(m));
+  current = null;
+  $("message").hidden = true;
+  $("message").dataset.ref = "";
+  setStatus(burnDone(r.drop));
+  await loadList();
+}
+
 // ---------- filters and search ----------
 
 function paintFilters() {
@@ -1115,7 +1453,20 @@ $("edit-pick-folder").addEventListener("click", async () => {
 $("network-form").addEventListener("submit", saveNetwork);
 $("open-store").addEventListener("click", () => api.revealStore());
 
-$("welcome-setup").addEventListener("click", () => startWizard("welcome"));
+// First launch (spec 07): keep messages, or no trace. No trace restarts the
+// app into an in-memory session, then opens the setup.
+$("welcome-setup").addEventListener("click", async () => {
+  const noTrace = (document.querySelector('input[name="welcome-keep"]:checked') || {}).value === "notrace";
+  if (noTrace !== (st.privacy.storage === "memory")) {
+    $("welcome-setup").disabled = true;
+    const r = await api.setNoTrace({ on: noTrace, wizard: true });
+    if (r.restarting) return;
+    $("welcome-setup").disabled = false;
+    if (r.state) st = r.state;
+    if (!r.ok) return showError(r.error);
+  }
+  startWizard("welcome");
+});
 $("welcome-nodrop").addEventListener("click", () => {
   $("welcome-help").hidden = false;
   $("welcome-help").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1170,6 +1521,16 @@ $("wiz-pick-folder").addEventListener("click", async () => {
 $("act-star").addEventListener("click", () => toggle("starred"));
 $("act-done").addEventListener("click", () => toggle("done"));
 $("act-archive").addEventListener("click", () => toggle("archived"));
+$("act-burn").addEventListener("click", burn);
+$("lock-form").addEventListener("submit", unlockWithPassphrase);
+$("lock-touchid").addEventListener("click", unlockWithTouchId);
+$("lock-use-pass").addEventListener("click", showPassForm);
+for (const r of document.querySelectorAll('input[name="priv-keep"]')) r.addEventListener("change", changeKeep);
+$("priv-encrypt").addEventListener("change", changeEncryption);
+$("priv-lock").addEventListener("change", changeLock);
+$("priv-touchid").addEventListener("change", changeLock);
+$("priv-idle").addEventListener("change", changeLock);
+api.onProgress(paintProgress);
 for (const b of document.querySelectorAll("[data-bulk]")) {
   b.addEventListener("click", () => {
     const refs = [...selected];
@@ -1198,8 +1559,8 @@ $("attach").addEventListener("click", async () => {
   renderReplyFiles();
 });
 $("lightbox-close").addEventListener("click", closeLightbox);
-$("lightbox-open").addEventListener("click", () => lightboxFile && api.open(lightboxFile.inboxId, lightboxFile.id, lightboxFile.part));
-$("lightbox-finder").addEventListener("click", () => lightboxFile && api.reveal(lightboxFile.inboxId, lightboxFile.id, lightboxFile.part));
+$("lightbox-open").addEventListener("click", () => lightboxFile && openFile(api.open, lightboxFile.inboxId, lightboxFile.id, lightboxFile.part));
+$("lightbox-finder").addEventListener("click", () => lightboxFile && openFile(api.reveal, lightboxFile.inboxId, lightboxFile.id, lightboxFile.part));
 $("lightbox").addEventListener("click", (e) => {
   if (e.target === e.currentTarget || e.target === $("lightbox-img")) closeLightbox();
 });
@@ -1226,6 +1587,13 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey || $("view-inbox").hidden || !$("dialog").hidden || !$("lightbox").hidden) return;
+  if (e.shiftKey && (e.key === "Backspace" || e.key === "Delete")) {
+    if (current && selected.size === 1) {
+      e.preventDefault();
+      burn();
+    }
+    return;
+  }
   const k = e.key.toLowerCase();
   if (!["s", "d", "e"].includes(k) || selected.size === 0) return;
   e.preventDefault();
@@ -1237,8 +1605,18 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- start ----------
 
-(async () => {
+async function start() {
   st = await api.state();
+  paintBand();
+  if (st.locked) {
+    showLock();
+    return;
+  }
+  for (const r of document.querySelectorAll('input[name="welcome-keep"]')) r.checked = r.value === (st.privacy.storage === "memory" ? "notrace" : "keep");
+  if (st.firstRun && st.startWizard) {
+    startWizard("welcome");
+    return;
+  }
   if (st.firstRun && !(st.rows || []).length) {
     showView("welcome");
     return;
@@ -1248,4 +1626,6 @@ document.addEventListener("keydown", (e) => {
   paintFilters();
   await loadList();
   for (const ib of st.inboxes) if (ib.checkOnLaunch) await check(ib.id);
-})();
+}
+
+start();
