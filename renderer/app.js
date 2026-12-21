@@ -812,7 +812,9 @@ async function runCheck() {
           : r.waiting === 1
             ? "The drop answered. One message is waiting for you."
             : `The drop answered. ${r.waiting} messages are waiting for you.`;
-    $("wiz-fingerprint").textContent = groups(r.fingerprint);
+    // Groups of four in even rows: 13 groups as 5, 5 and 3. A trailing space
+    // in each keeps the spaces when the whole fingerprint is copied.
+    $("wiz-fingerprint").replaceChildren(...groups(r.fingerprint).split(" ").map((g) => el("span", "", `${g} `)));
     $("wiz-chart").replaceChildren(window.NightsidePrintMark.element(r.fingerprint));
     $("wiz-drop-facts").hidden = true;
     if (wz.data.source === "drop") wizardFacts(wz.data.dropUrl, r.fingerprint);

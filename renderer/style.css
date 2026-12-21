@@ -2515,3 +2515,16 @@ dl.facts.compact {
   flex: none;
   white-space: nowrap;
 }
+
+/* The wizard's check step: a drawing big enough to compare, the text in even rows. */
+.chart-box.large {
+  width: 192px;
+  height: 192px;
+}
+
+.fingerprint.fp-grid {
+  display: grid;
+  grid-template-columns: repeat(5, max-content);
+  gap: 2px 18px;
+  font-size: 17px;
+}
