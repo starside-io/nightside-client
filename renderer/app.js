@@ -1801,7 +1801,7 @@ async function runLookup(e) {
   const dohBox = !$("lookup-doh").hidden;
   const doh = dohBox ? $("lookup-doh-url").value.trim() : "";
   if (dohBox && isNameAddr(address) && !/^https:\/\//i.test(doh)) {
-    lookupError({ title: "Pick a secure DNS server first.", detail: "Choose Control D or NextDNS, or paste a server address that starts with https://" });
+    lookupError({ title: "Pick a secure DNS server first.", detail: "Choose Control D, NextDNS or Quad9, or paste a server address that starts with https://" });
     return;
   }
   $("lookup-busy").hidden = false;

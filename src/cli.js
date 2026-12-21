@@ -26,7 +26,7 @@ function errorLine(stderr, fallback) {
   return fallback || "the command line failed without a message";
 }
 
-const DNS_ADVICE = "Pick another server under Settings, Network (Control D or NextDNS are recommended), or use the drop's https address instead, which needs no DNS lookup.";
+const DNS_ADVICE = "Pick another server under Settings, Network (Control D, NextDNS or Quad9 are recommended), or use the drop's https address instead, which needs no DNS lookup.";
 
 /**
  * A name address lookup that failed at the DNS server, explained with the
@@ -36,7 +36,7 @@ function dnsTrouble(r) {
   const host = (r.match(/DNS over HTTPS server https?:\/\/([^/\s;:]+)/i) || r.match(/cannot reach https?:\/\/([^/\s;:]*dns[^/\s;:]*)/i) || [])[1];
   if (!host) return null;
   if (/answered status 505/i.test(r)) {
-    return { title: `The DNS server ${host} cannot be used here.`, detail: `It only accepts a newer connection type that the Nightside tools do not speak yet, so it refused the lookup. ${DNS_ADVICE}` };
+    return { title: `The DNS server ${host} cannot be used here.`, detail: `It refused the kind of connection the Nightside tools offered. ${DNS_ADVICE}` };
   }
   if (/answered status (\d+)/i.test(r)) {
     const code = r.match(/answered status (\d+)/i)[1];

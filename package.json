@@ -12,7 +12,7 @@
     "test": "NIGHTSIDE_CLIENT_CONFIG=\"${TMPDIR:-/tmp}/nightside-client-test-$$/config.json\" node --test test/"
   },
   "dependencies": {
-    "@starside-io/nightside-cli": "1.0.0"
+    "@starside-io/nightside-cli": "1.1.0"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",

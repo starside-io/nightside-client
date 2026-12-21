@@ -1,7 +1,7 @@
 # Nightside Client
 
 A small macOS desktop app to read the inbox of a Nightside drop and reply to messages.
-It shells out to the Nightside command line (`@starside-io/nightside-cli` 1.0.0, installed
+It shells out to the Nightside command line (`@starside-io/nightside-cli` 1.1.0, installed
 as a dependency) from the Electron main process. The key file is never read by the app:
 only its path is passed to the command line.
 
