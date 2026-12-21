@@ -35,6 +35,7 @@ function friendly(raw) {
   const table = [
     [/cannot connect to the tor proxy|tor is not running/i, TOR_DOWN_TITLE, TOR_DOWN_DETAIL],
     [/cannot authenticate at that drop|not this key file's owner key/i, "This key file does not belong to this drop.", "Check that you picked the key file made for this drop. Each drop has its own key."],
+    [/DNS over HTTPS server .* answered status|cannot reach https:\/\/(dns[0-9]*\.|[a-z0-9.-]*dns[a-z0-9.-]*\.)/i, "The secure DNS server would not answer the lookup.", "Addresses like contact@example.com are looked up through the DNS server set under Settings, Network, and it refused or did not answer. Try another server there, or use the drop's https address instead."],
     [/cannot reach|connection refused|timed out|network is unreachable|dns error|failed to lookup/i, "The drop could not be reached.", "Check your internet connection and the address. If you use Tor, check that it is running."],
     [/is a name address.*--doh/i, "This address needs a DNS over HTTPS server.", "Addresses like contact@example.com are looked up through DNS. Set a DNS over HTTPS server under Settings, Network, or use the drop's https address instead."],
     [/no such file|not found/i, "A file could not be found.", "The key file may have moved or been renamed. Choose it again."],
