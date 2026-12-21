@@ -38,7 +38,7 @@ Needs: 00, 09.
 4. The panel is its own page, opened from Tools, Look Up an Address (Cmd+Shift+L) and from a
    contact's Look up. The field on the compose screen comes with 15. In the add inbox wizard the
    check step shows the owner's star chart and, for a drop, the facts of this lookup.
-5. A name address with no DNS server set shows the Quad9 and Mullvad choices in the panel.
+5. A name address with no DNS server set shows the server choices in the panel: Control D and NextDNS first (they say their free servers keep no logs), then Cloudflare. Quad9 is left out because it only answers HTTP/2, which command line 1.0 does not speak, and Mullvad because its DNS service shut down on 2 Nov 2026.
    "Use it from now on" (on by default) saves the server under Settings, Network.
 6. Next to "Found through DNS" the result says whether the answer was checked with DNSSEC (the
    AD bit of the answer). A server failure (SERVFAIL) is refused as a possible DNSSEC failure.

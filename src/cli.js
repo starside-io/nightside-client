@@ -26,16 +26,46 @@ function errorLine(stderr, fallback) {
   return fallback || "the command line failed without a message";
 }
 
+const DNS_ADVICE = "Pick another server under Settings, Network (Control D or NextDNS are recommended), or use the drop's https address instead, which needs no DNS lookup.";
+
+/**
+ * A name address lookup that failed at the DNS server, explained with the
+ * server's name and what to do. Null for anything else.
+ */
+function dnsTrouble(r) {
+  const host = (r.match(/DNS over HTTPS server https?:\/\/([^/\s;:]+)/i) || r.match(/cannot reach https?:\/\/([^/\s;:]*dns[^/\s;:]*)/i) || [])[1];
+  if (!host) return null;
+  if (/answered status 505/i.test(r)) {
+    return { title: `The DNS server ${host} cannot be used here.`, detail: `It only accepts a newer connection type that the Nightside tools do not speak yet, so it refused the lookup. ${DNS_ADVICE}` };
+  }
+  if (/answered status (\d+)/i.test(r)) {
+    const code = r.match(/answered status (\d+)/i)[1];
+    return { title: `The DNS server ${host} refused the lookup.`, detail: `It answered with error ${code}. ${DNS_ADVICE}` };
+  }
+  if (/timeout|timed out/i.test(r)) {
+    return { title: `The DNS server ${host} did not answer.`, detail: `It may be down, closed, or blocked on this network. ${DNS_ADVICE}` };
+  }
+  if (/reset|refused|cannot reach/i.test(r)) {
+    return { title: `The DNS server ${host} closed the connection.`, detail: `This usually means it does not accept the kind of connection the Nightside tools use. ${DNS_ADVICE}` };
+  }
+  if (/no (TXT )?record|NXDOMAIN|not found/i.test(r)) {
+    return { title: "This name address has no Nightside record.", detail: "The DNS record that links the address to a drop was not found. Check the address for typos, or ask the owner for the drop's https address." };
+  }
+  return { title: `The DNS server ${host} could not look up this address.`, detail: DNS_ADVICE };
+}
+
 /**
  * Plain-language versions of the errors people hit most, so nobody has to
  * decode a command line message. Returns { title, detail, raw }.
  */
 function friendly(raw) {
   const r = String(raw || "");
+  const dns = dnsTrouble(r);
+  if (dns) return { ...dns, raw: r };
   const table = [
+    [/no v=ns1 TXT record|name address does not resolve/i, "This name address has no Nightside record.", "The DNS record that links this address to a drop was not found. Check the address for typos, or ask the owner for the drop's https address."],
     [/cannot connect to the tor proxy|tor is not running/i, TOR_DOWN_TITLE, TOR_DOWN_DETAIL],
     [/cannot authenticate at that drop|not this key file's owner key/i, "This key file does not belong to this drop.", "Check that you picked the key file made for this drop. Each drop has its own key."],
-    [/DNS over HTTPS server .* answered status|cannot reach https:\/\/(dns[0-9]*\.|[a-z0-9.-]*dns[a-z0-9.-]*\.)/i, "The secure DNS server would not answer the lookup.", "Addresses like contact@example.com are looked up through the DNS server set under Settings, Network, and it refused or did not answer. Try another server there, or use the drop's https address instead."],
     [/cannot reach|connection refused|timed out|network is unreachable|dns error|failed to lookup/i, "The drop could not be reached.", "Check your internet connection and the address. If you use Tor, check that it is running."],
     [/is a name address.*--doh/i, "This address needs a DNS over HTTPS server.", "Addresses like contact@example.com are looked up through DNS. Set a DNS over HTTPS server under Settings, Network, or use the drop's https address instead."],
     [/no such file|not found/i, "A file could not be found.", "The key file may have moved or been renamed. Choose it again."],

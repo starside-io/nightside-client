@@ -139,13 +139,14 @@
             </ul>
             <div id="wiz-doh-row" class="card soft" hidden>
               <h3>One more thing for name addresses</h3>
-              <p class="hint">An address like <code>tips@example.com</code> is looked up through a secure DNS server. That server can see which address you looked up, so pick one you trust. Quad9 and Mullvad both say they keep no record of who asks. With Tor turned on, the server cannot see who asked at all. You can change it later under Settings, Network.</p>
+              <p class="hint">An address like <code>tips@example.com</code> is looked up through a secure DNS server. That server can see which address you looked up, so pick one you trust. Recommended: Control D and NextDNS, which say their free servers keep no logs of who asks. Cloudflare keeps anonymised logs for about a day. With Tor turned on, the server cannot see who asked at all. You can change it later under Settings, Network.</p>
               <div class="suggest" id="wiz-doh-suggest">
-                <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
-                <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
+                <button type="button" data-v="https://freedns.controld.com/p0">Control D</button>
+                <button type="button" data-v="https://dns.nextdns.io">NextDNS</button>
+                <button type="button" data-v="https://cloudflare-dns.com/dns-query">Cloudflare</button>
               </div>
               <label class="field-label" for="wiz-doh">Secure DNS server (DNS over HTTPS)</label>
-              <input id="wiz-doh" type="text" spellcheck="false" autocomplete="off" placeholder="https://dns.quad9.net/dns-query" />
+              <input id="wiz-doh" type="text" spellcheck="false" autocomplete="off" placeholder="https://freedns.controld.com/p0" />
             </div>
           </div>
           <div id="wiz-folder-row" hidden>
@@ -385,13 +386,14 @@
         </ul>
         <div id="lookup-doh" class="card soft" hidden>
           <h3>Name addresses need a secure DNS server</h3>
-          <p class="hint">An address like tips@example.com is looked up through a DNS over HTTPS server. That server learns which name you looked up, so pick one you trust. Quad9 and Mullvad both say they keep no record of who asks. With Tor on, the server cannot see who asked at all.</p>
+          <p class="hint">An address like tips@example.com is looked up through a DNS over HTTPS server. That server learns which name you looked up, so pick one you trust. Recommended: Control D and NextDNS, which say their free servers keep no logs of who asks. Cloudflare keeps anonymised logs for about a day. With Tor on, the server cannot see who asked at all.</p>
           <div class="suggest" id="lookup-doh-suggest">
-            <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
-            <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
+            <button type="button" data-v="https://freedns.controld.com/p0">Control D</button>
+            <button type="button" data-v="https://dns.nextdns.io">NextDNS</button>
+            <button type="button" data-v="https://cloudflare-dns.com/dns-query">Cloudflare</button>
           </div>
           <label class="field-label" for="lookup-doh-url">Secure DNS server (DNS over HTTPS)</label>
-          <input id="lookup-doh-url" type="text" spellcheck="false" autocomplete="off" placeholder="https://dns.quad9.net/dns-query" />
+          <input id="lookup-doh-url" type="text" spellcheck="false" autocomplete="off" placeholder="https://freedns.controld.com/p0" />
           <label class="check"><input id="lookup-doh-save" type="checkbox" checked /> Use it from now on (saved under Settings, Network)</label>
         </div>
         <p id="lookup-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Looking up...</span></p>
@@ -511,12 +513,13 @@
           <h3>Network</h3>
           <p class="lead">How the app reaches every drop.</p>
           <label class="field-label" for="net-doh">Secure DNS server, for name addresses such as tips@example.com</label>
-          <input id="net-doh" type="text" spellcheck="false" placeholder="https://dns.quad9.net/dns-query" />
+          <input id="net-doh" type="text" spellcheck="false" placeholder="https://freedns.controld.com/p0" />
           <div class="suggest" id="net-doh-suggest">
-            <button type="button" data-v="https://dns.quad9.net/dns-query">Quad9</button>
-            <button type="button" data-v="https://dns.mullvad.net/dns-query">Mullvad</button>
+            <button type="button" data-v="https://freedns.controld.com/p0">Control D</button>
+            <button type="button" data-v="https://dns.nextdns.io">NextDNS</button>
+            <button type="button" data-v="https://cloudflare-dns.com/dns-query">Cloudflare</button>
           </div>
-          <p class="hint">Only used for name addresses. The server learns which name you look up; Quad9 and Mullvad both say they keep no record of who asks. With Tor on, lookups go through Tor, so the server cannot see who asked. Leave it empty if you only use web or key addresses.</p>
+          <p class="hint">Only used for name addresses. The server learns which name you look up. Recommended: Control D and NextDNS, which say their free servers keep no logs of who asks. Cloudflare keeps anonymised logs for about a day. With Tor on, lookups go through Tor, so the server cannot see who asked. Leave it empty if you only use web or key addresses.</p>
           <h3 class="sub">Tor</h3>
           <label class="check"><input id="net-tor-on" type="checkbox" /> Send everything through Tor</label>
           <p class="hint">Checks, replies, lookups and DNS all go through Tor, so drops and DNS servers cannot see where you are. Tor Browser must be open, or the tor service running. While Tor is on and not running, nothing is sent at all.</p>

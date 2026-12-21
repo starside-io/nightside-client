@@ -402,3 +402,11 @@ test("settings: storage and lock values are checked", () => {
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+test("DNS failures are explained by server name", () => {
+  const { friendly } = require("../src/cli");
+  assert.match(friendly("the DNS over HTTPS server https://dns.quad9.net answered status 505 to the lookup of x").title, /dns\.quad9\.net cannot be used/);
+  assert.match(friendly("cannot reach https://dns.mullvad.net: timeout: connect").title, /dns\.mullvad\.net did not answer/);
+  assert.match(friendly("no v=ns1 TXT record at a._nightside.b.c: the name address does not resolve").title, /no Nightside record/);
+  assert.equal(friendly("cannot reach https://example.com: timeout: connect").title, "The drop could not be reached.");
+});
