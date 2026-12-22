@@ -31,6 +31,10 @@ Each file tile shows:
 1. Plain text previews inside the app. PDFs and images open in Preview, which runs no
    scripts, rather than in an in-app viewer (that needs Chromium's PDF plugin).
 2. The app never unpacks archives.
+3. Windows: stored files get the Mark of the Web (a `Zone.Identifier`
+   stream with zone 3, internet) instead of the macOS quarantine attribute, so Windows SmartScreen
+   and Office Protected View check them. Images and PDFs open in the default app (Photos, the
+   browser's PDF viewer) instead of Preview; the button says "Open" and "Show in File Explorer".
 
 ## Done when
 

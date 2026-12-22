@@ -471,7 +471,7 @@ function createDiskStore(dataDir) {
 // ---------- encrypted and memory backends ----------
 
 const noScratch = () => {
-  const e = new Error("The memory disk for plain files could not be made.");
+  const e = new Error("The private scratch space for plain files could not be made.");
   e.code = "NO_RAMDISK";
   return e;
 };

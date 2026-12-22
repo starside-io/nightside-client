@@ -44,6 +44,9 @@ Needs: 00 (F3). Works best with 05.
 8. Touch ID is turned on from Settings, Privacy, after one Touch ID prompt; the Keychain copy of
    the vault key is removed when Touch ID or the lock is turned off. The lock screen offers Touch
    ID first and the passphrase always; a cancelled prompt falls back to the passphrase.
+9. Windows: Windows Hello instead of Touch ID, through the system's own
+    `UserConsentVerifier` (asked from PowerShell, no native module), and the data key wrapped with
+    Electron `safeStorage`, which uses DPAPI there. The interface says "Windows Hello" and "this PC".
 
 ## Done when
 

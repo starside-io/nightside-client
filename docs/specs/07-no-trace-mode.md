@@ -77,6 +77,13 @@ A thin band under the top bar says "No trace: nothing from this session is kept"
     otherwise to plain storage.
 13. Burn (08) in this mode removes the message from the session. Since nothing is kept, it can
     show again in a later session until the drop copy expires; the confirm sheet says so.
+14. Windows (owner's decision of 22 December 2026: the client works on macOS and Windows alike).
+    Windows has no built-in RAM disk, so the scratch space is a folder with a random name in the
+    user's own temporary folder (open to that account and administrators only), emptied after
+    each read and removed on quit, lock and the next launch. Messages pass through the disk for a
+    moment there, so the Privacy page asks for BitLocker (Device encryption) when it is off, as it
+    asks for FileVault on macOS. The launch key for one no-trace session is Shift on Windows,
+    read with PowerShell (`System.Windows.Forms.Control.ModifierKeys`).
 
 ## Done when
 

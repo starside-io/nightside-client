@@ -3,6 +3,53 @@
 const api = window.nightside;
 const $ = (id) => document.getElementById(id);
 
+// ---------- Windows words ----------
+// The page is written with macOS words. On Windows every text and label,
+// including what is added later, says the Windows thing instead.
+const IS_WIN = /Windows/i.test(navigator.userAgent);
+const WIN_WORDS = [
+  ["When memory runs short, macOS may write some of it to the disk (swap). With FileVault on, that is encrypted. Keep FileVault on in System Settings, Privacy and Security.", "When memory runs short, Windows may write some of it to the disk (the page file). With BitLocker (Device encryption) on, that is encrypted. Keep it on in Settings, Privacy and security, Device encryption."],
+  ["If iCloud syncs those folders on this Mac, a copy of the key is stored on Apple's servers.", "If OneDrive backs up those folders, a copy of the key is stored on Microsoft's servers."],
+  ["Show in Finder", "Show in File Explorer"],
+  ["Open in Preview", "Open"],
+  ["Touch ID", "Windows Hello"],
+  ["this Mac", "this PC"],
+  ["because Option was held", "because Shift was held"],
+  ["~/.nightside", "the .nightside folder in your user folder"],
+  ["Cmd-click", "Ctrl-click"],
+  ["Cmd+", "Ctrl+"],
+];
+function winText(t) {
+  let out = t;
+  for (const [mac, win] of WIN_WORDS) if (out.includes(mac)) out = out.split(mac).join(win);
+  return out;
+}
+function localize(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const t = winText(node.nodeValue);
+    if (t !== node.nodeValue) node.nodeValue = t;
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  for (const a of ["title", "aria-label", "placeholder"]) {
+    const v = node.getAttribute(a);
+    if (v) {
+      const t = winText(v);
+      if (t !== v) node.setAttribute(a, t);
+    }
+  }
+  for (const c of node.childNodes) localize(c);
+}
+if (IS_WIN) {
+  localize(document.body);
+  new MutationObserver((list) => {
+    for (const m of list) {
+      if (m.type === "characterData" || m.type === "attributes") localize(m.target);
+      else for (const n of m.addedNodes) localize(n);
+    }
+  }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["title", "aria-label", "placeholder"] });
+}
+
 let st = null; // public state from the main process
 let scope = { inboxId: null, filter: "inbox", query: "" };
 let items = [];
@@ -1266,6 +1313,13 @@ function paintPrivacy() {
   for (const r of document.querySelectorAll('input[name="priv-keep"]')) r.checked = r.value === (noTrace ? "notrace" : "keep");
   $("priv-option-note").hidden = !p.sessionNoTrace;
   $("priv-notrace-notes").hidden = !(noTrace || p.sessionNoTrace);
+  // Encryption and no-trace mode lean on the disk being encrypted: macOS swap
+  // and, on Windows, the private folder messages pass through for a moment.
+  const leans = noTrace || p.sessionNoTrace || p.mode === "encrypted";
+  $("priv-disk-note").hidden = !(leans && p.diskEncrypted === false);
+  $("priv-disk-text").textContent = IS_WIN
+    ? "BitLocker (Device encryption) is off. On Windows, messages pass through a private temporary folder for a moment before they are sealed or held in memory, so without it a copy could be recovered from the disk. Turn it on in Settings, Privacy and security, Device encryption."
+    : "FileVault is off. When memory runs short macOS may write some of it to the disk, so without FileVault a copy could be recovered. Turn it on in System Settings, Privacy and Security, FileVault.";
   $("priv-encrypt-box").hidden = p.mode === "memory";
   $("priv-encrypt").checked = p.mode === "encrypted";
   $("priv-lock").checked = p.lock.enabled && p.vault;

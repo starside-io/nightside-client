@@ -9,7 +9,8 @@
     "start": "electron .",
     "build:app": "scripts/build-app.sh",
     "icon": "build/make-icon.sh",
-    "test": "NIGHTSIDE_CLIENT_CONFIG=\"${TMPDIR:-/tmp}/nightside-client-test-$$/config.json\" node --test test/"
+    "test": "NIGHTSIDE_CLIENT_CONFIG=\"${TMPDIR:-/tmp}/nightside-client-test-$$/config.json\" node --test test/",
+    "build:win": "scripts/build-win.sh"
   },
   "dependencies": {
     "@starside-io/nightside-cli": "1.1.0"

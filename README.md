@@ -131,6 +131,20 @@ The icon is drawn in `build/icon.svg`; `npm run icon` renders `build/icon.icns` 
 
 The dock badge counts unread messages. A message counts as read once it is opened.
 
+## Windows
+
+The client runs on Windows too. `npm run build:win` (or `npm run build:win -- arm64`) packages it
+from macOS or Linux into `dist/Nightside-windows-x64.zip`, with the Windows command line from npm.
+The build is not signed, so SmartScreen asks once ("More info", then "Run anyway"), and the
+`.exe` keeps Electron's file icon (the window and taskbar show the Nightside one).
+
+What changes on Windows: Windows Hello instead of Touch ID; Shift instead of Option at launch for
+a no-trace session; the Mark of the Web instead of the quarantine attribute; images and PDFs open
+in the default app; the unread count is a dot over the taskbar button; and, for no-trace mode and
+the encrypted store, messages pass through a private temporary folder for a moment instead of a
+RAM disk, so keep BitLocker (Device encryption) on. Settings live in
+`%USERPROFILE%\.nightside\client\config.json` and messages in `%APPDATA%\Nightside Client`.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

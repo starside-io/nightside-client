@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFile, execFileSync } = require("node:child_process");
-const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard, Menu, powerMonitor, systemPreferences, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard, Menu, powerMonitor, systemPreferences, safeStorage, nativeImage } = require("electron");
 const config = require("./config");
 const { createDiskStore, createBlobStore, encryptStore, decryptStore, wipeStore, hasPlain } = require("./store");
 const { openSealed, openMemory, hasSealed } = require("./sealed");
@@ -15,6 +15,7 @@ const ramdisk = require("./ramdisk");
 const cli = require("./cli");
 const { createIndex, terms } = require("./search");
 const inbox = require("./inbox");
+const platform = require("./platform");
 const netReq = require("./net");
 const { createRouter, routedApp, torOn } = require("./route");
 const lookups = require("./lookup");
@@ -46,15 +47,9 @@ const gate = createGate(path.join(DATA, "unlock-attempts.json"));
 
 // ---------- privacy (specs 05, 06, 07) ----------
 
-/** Option held while the app opens (spec 07): read from AppKit, no native module. */
+/** The launch key (Option on macOS, Shift on Windows) held while the app opens (spec 07). */
 function optionHeld() {
-  if (process.platform !== "darwin") return false;
-  try {
-    const out = execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", 'ObjC.import("AppKit"); $.NSEvent.modifierFlags'], { encoding: "utf8", timeout: 3000 });
-    return (Number(out.trim()) & 0x80000) !== 0;
-  } catch {
-    return false;
-  }
+  return platform.launchKeyHeld();
 }
 
 // One no-trace session without changing the setting: Option at launch, or the
@@ -95,12 +90,13 @@ const keychain = {
 // Whether the Keychain can wrap the vault key, asked once when the app is ready.
 let keychainReady = false;
 
+// Touch ID or Windows Hello can be asked: found out once when the app is ready.
+let biometricOk = false;
+// FileVault or BitLocker on, off, or unknown (null): Settings warns when off.
+let diskEncrypted = null;
+
 function touchIdAvailable() {
-  try {
-    return process.platform === "darwin" && keychainReady && systemPreferences.canPromptTouchID();
-  } catch {
-    return false;
-  }
+  return keychainReady && biometricOk;
 }
 
 /** A passphrase guards the app: the store is encrypted, or the lock is on. */
@@ -284,6 +280,7 @@ function privacyState() {
     ackSupported,
     minPassphrase: MIN_PASSPHRASE,
     wait: gate.waitMs(),
+    diskEncrypted,
   };
 }
 
@@ -311,22 +308,34 @@ const sendMenu = (action) => () => {
 function buildMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      {
-        label: app.name,
-        submenu: [
-          { role: "about" },
-          { type: "separator" },
-          { id: "lock-now", label: "Lock Now", accelerator: "CmdOrCtrl+L", click: () => lock() },
-          { type: "separator" },
-          { role: "services" },
-          { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "unhide" },
-          { type: "separator" },
-          { role: "quit" },
-        ],
-      },
+      // macOS has the app menu; Windows puts the same in a File menu in the window.
+      platform.isMac
+        ? {
+            label: app.name,
+            submenu: [
+              { role: "about" },
+              { type: "separator" },
+              { id: "lock-now", label: "Lock Now", accelerator: "CmdOrCtrl+L", click: () => lock() },
+              { type: "separator" },
+              { role: "services" },
+              { type: "separator" },
+              { role: "hide" },
+              { role: "hideOthers" },
+              { role: "unhide" },
+              { type: "separator" },
+              { role: "quit" },
+            ],
+          }
+        : {
+            label: "&File",
+            submenu: [
+              { id: "lock-now", label: "Lock Now", accelerator: "CmdOrCtrl+L", click: () => lock() },
+              { type: "separator" },
+              { role: "about", label: "About Nightside" },
+              { type: "separator" },
+              { role: "quit", label: "Exit" },
+            ],
+          },
       { role: "editMenu" },
       { role: "viewMenu" },
       {
@@ -409,9 +418,20 @@ function invalidate() {
   summaries = null;
 }
 
-function updateBadge() {
-  const unread = allSummaries().filter((s) => !s.read && !s.archived).length;
+let badgeIcon = null;
+/** The unread count on the Dock icon (macOS) or as a dot over the taskbar button (Windows). */
+function setBadge(unread) {
+  if (platform.isWin) {
+    if (!win || win.isDestroyed()) return;
+    if (!badgeIcon) badgeIcon = nativeImage.createFromPath(path.join(__dirname, "..", "build", "badge.png"));
+    win.setOverlayIcon(unread > 0 ? badgeIcon : null, unread > 0 ? `${unread} unread` : "");
+    return;
+  }
   app.setBadgeCount(unread);
+}
+
+function updateBadge() {
+  setBadge(allSummaries().filter((s) => !s.read && !s.archived).length);
 }
 
 function findInbox(id) {
@@ -439,7 +459,7 @@ function inboxRows() {
 }
 
 function publicState() {
-  const base = { version: app.getVersion(), privacy: privacyState(), startWizard: process.argv.includes(WIZARD_ARG), tor: torState() };
+  const base = { version: app.getVersion(), privacy: privacyState(), startWizard: process.argv.includes(WIZARD_ARG), tor: torState(), platform: { names: platform.names, isWin: platform.isWin, isMac: platform.isMac } };
   if (locked || !store) return { ...base, locked: true, firstRun: cfg.inboxes.length === 0 };
   return {
     ...base,
@@ -463,6 +483,8 @@ function createWindow() {
     title: "Nightside",
     backgroundColor: "#06202b",
     show: false,
+    // macOS takes the icon from the app bundle; Windows shows this one in the taskbar.
+    ...(platform.isMac ? {} : { icon: path.join(__dirname, "..", "build", "icon.png") }),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -504,8 +526,8 @@ function noRamError() {
   return {
     ok: false,
     error: {
-      title: mode === "memory" ? "No-trace mode could not make its memory disk." : "The memory disk for encrypted messages could not be made.",
-      detail: "So that nothing readable is written to this Mac, the app does not check without it. Quit the app and open it again to retry.",
+      title: mode === "memory" ? "No-trace mode could not make its private scratch space." : "The private scratch space for encrypted messages could not be made.",
+      detail: `So that nothing readable is written to ${platform.names.computer}, the app does not check without it. Quit the app and open it again to retry.`,
       raw: ramError || "",
     },
   };
@@ -584,36 +606,23 @@ function guardInbox(fn, why) {
   };
 }
 
-const SYNC_HINTS = [
-  ["Library/Mobile Documents", "iCloud Drive"],
-  ["Library/CloudStorage", "a cloud storage folder"],
-  ["Dropbox", "Dropbox"],
-  ["Google Drive", "Google Drive"],
-  ["OneDrive", "OneDrive"],
-  ["Box Sync", "Box"],
-];
-
-/** Where a picked key file lives, and whether that place syncs to a cloud. */
 function describeKey(p) {
   const home = os.homedir();
-  let synced = null;
-  for (const [needle, name] of SYNC_HINTS) if (p.includes(`/${needle}`)) synced = name;
-  if (!synced && (p.startsWith(path.join(home, "Desktop")) || p.startsWith(path.join(home, "Documents")))) {
-    // Desktop and Documents sync when "Desktop & Documents Folders" is on in iCloud.
-    synced = "maybe";
-  }
+  // iCloud, OneDrive, Dropbox and others; Desktop and Documents may sync too.
+  const synced = platform.syncedFolder(p, home);
   const st = fs.statSync(p, { throwIfNoEntry: false });
   return {
     path: p,
     name: path.basename(p),
     folder: path.dirname(p).replace(home, "~"),
     synced,
-    openToOthers: Boolean(st && (st.mode & 0o077)),
+    // Unix permission bits mean nothing on Windows: its user folders are private by default.
+    openToOthers: Boolean(st && !platform.isWin && (st.mode & 0o077)),
   };
 }
 
 function openWithPreview(p) {
-  return new Promise((resolve) => execFile("/usr/bin/open", ["-a", "Preview", p], (err) => resolve(!err)));
+  return platform.openViewer(p, shell);
 }
 
 // ---------- phase 3 helpers (specs 09 to 14) ----------
@@ -1316,9 +1325,9 @@ function registerIpc() {
 
   ipcMain.handle("lock:touchId", async () => {
     if (!locked) return { ok: true };
-    if (!privacyState().touchIdReady) return { ok: false, error: { title: "Touch ID is not set up.", detail: "Use your passphrase.", raw: "" } };
+    if (!privacyState().touchIdReady) return { ok: false, error: { title: `${platform.names.biometric} is not set up.`, detail: "Use your passphrase.", raw: "" } };
     try {
-      await systemPreferences.promptTouchID("unlock Nightside");
+      await platform.promptBiometric(systemPreferences, "unlock Nightside");
     } catch {
       return { ok: false, cancelled: true };
     }
@@ -1351,7 +1360,7 @@ function registerIpc() {
         if (mode !== "disk") return fail("Turn off no-trace mode first.", "No-trace mode keeps nothing on this Mac, so there is nothing to encrypt.");
         const bad = await readyVault(input.passphrase, input.confirm);
         if (bad) return bad;
-        if (!(await ensureRam())) return { ...noRamError(), error: { ...noRamError().error, title: "Encryption needs a memory disk, and this Mac could not make one." } };
+        if (!(await ensureRam())) return { ...noRamError(), error: { ...noRamError().error, title: `Encryption needs a private scratch space, and ${platform.names.computer} could not make one.` } };
         if (!vault.get("storeKey")) vault.set("storeKey", crypto.randomBytes(32).toString("base64"));
         cfg = config.setApp(cfg, { ...cfg.app, storage: "encrypted" });
         await whenIdle();
@@ -1390,11 +1399,11 @@ function registerIpc() {
         if (bad) return bad;
       }
       if (want.enabled && want.touchId && !(cfg.app.lock.touchId && vault.hasKeychain())) {
-        if (!touchIdAvailable()) return fail("Touch ID is not available on this Mac.");
+        if (!touchIdAvailable()) return fail(`${platform.names.biometric} is not available on ${platform.names.computer}.`);
         try {
-          await systemPreferences.promptTouchID("use Touch ID to unlock Nightside");
+          await platform.promptBiometric(systemPreferences, `use ${platform.names.biometric} to unlock Nightside`);
         } catch {
-          return fail("Touch ID was not turned on.", "The fingerprint check was cancelled.");
+          return fail(`${platform.names.biometric} was not turned on.`, "The check was cancelled.");
         }
         vault.enableKeychain(keychain);
       }
@@ -1440,6 +1449,9 @@ app.whenReady().then(async () => {
   } catch {
     keychainReady = false;
   }
+  // Touch ID answers at once; Windows Hello is asked once, in the background.
+  platform.biometricAvailable(systemPreferences).then((v) => (biometricOk = Boolean(v)), () => (biometricOk = false));
+  platform.diskEncrypted().then((v) => (diskEncrypted = v), () => (diskEncrypted = null));
   // The app asks for the passphrase first when one guards it, when the store
   // is encrypted, and when turning encryption off has to be finished.
   locked = brokenVault || isProtected() || (mode === "disk" && hasSealed(DATA) && vault.exists());

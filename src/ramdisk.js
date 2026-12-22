@@ -11,6 +11,12 @@
 // The mount point sits inside a 0700 folder with a random name, so other
 // accounts on this Mac cannot reach it. A small record (device and mount
 // point, no data) lets the next launch detach a disk a crash left behind.
+//
+// Windows has no built-in RAM disk. There the scratch space is a folder with
+// a random name in the user's own temporary folder (only that account and
+// administrators can open it), emptied after every read and removed on quit,
+// lock and the next launch. Files pass through the disk for a moment, so the
+// app asks for BitLocker (Device encryption) to be on (spec 07, decision 14).
 
 "use strict";
 
@@ -35,7 +41,7 @@ function run(cmd, args) {
 function readRecord(file) {
   try {
     const r = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (/^\/dev\/disk\d+$/.test(r.device) && path.isAbsolute(r.mount)) return r;
+    if ((/^\/dev\/disk\d+$/.test(r.device) || r.device === "folder") && path.isAbsolute(r.mount)) return r;
   } catch {
     // none
   }
@@ -44,6 +50,7 @@ function readRecord(file) {
 
 /** True when the device is attached and mounted at the recorded place. */
 function isMounted(rec) {
+  if (rec.device === "folder") return fs.existsSync(rec.mount);
   try {
     const out = execFileSync("/sbin/mount", [], { encoding: "utf8" });
     return out.split("\n").some((l) => l.startsWith(`${rec.device} on ${rec.mount} `) || l.startsWith(`${rec.device} on /private${rec.mount} `));
@@ -53,6 +60,10 @@ function isMounted(rec) {
 }
 
 function detachSync(rec) {
+  if (rec.device === "folder") {
+    fs.rmSync(path.dirname(rec.mount), { recursive: true, force: true });
+    return;
+  }
   try {
     execFileSync("/usr/bin/hdiutil", ["detach", rec.device, "-force"], { stdio: "ignore", timeout: 30000 });
   } catch {
@@ -70,7 +81,15 @@ function detachSync(rec) {
  * recordFile: where to note the device for a crash restart.
  */
 async function create(recordFile, sizeMb = DEFAULT_MB) {
-  if (process.platform !== "darwin") throw new Error("RAM disks are only made on macOS.");
+  if (process.platform === "win32") {
+    const holder = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "nightside-"));
+    const mount = path.join(holder, "m");
+    fs.mkdirSync(mount, { mode: 0o700 });
+    const rec = { device: "folder", mount, onDisk: true };
+    writeFileAtomic(recordFile, JSON.stringify(rec));
+    return rec;
+  }
+  if (process.platform !== "darwin") throw new Error("No private scratch space on this system.");
   const sectors = Math.ceil((sizeMb * 1024 * 1024) / 512);
   const device = (await run("/usr/bin/hdiutil", ["attach", "-nomount", `ram://${sectors}`])).trim().split(/\s+/)[0];
   if (!/^\/dev\/disk\d+$/.test(device)) throw new Error(`hdiutil gave no device: ${device}`);
@@ -100,7 +119,9 @@ async function create(recordFile, sizeMb = DEFAULT_MB) {
  * blocked in a synchronous call cannot answer, which stalls the detach.
  */
 async function destroy(rec, recordFile) {
-  if (rec) {
+  if (rec && rec.device === "folder") {
+    fs.rmSync(path.dirname(rec.mount), { recursive: true, force: true });
+  } else if (rec) {
     try {
       await run("/usr/bin/hdiutil", ["detach", rec.device, "-force"]);
     } catch {

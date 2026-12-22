@@ -8,7 +8,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFile } = require("node:child_process");
 
 // [kind, label, test(head)]
 const SIGNATURES = [
@@ -139,13 +138,9 @@ function sha256File(file) {
   });
 }
 
-/** Marks a file as downloaded from outside, so Gatekeeper checks it if it is ever opened. */
+/** Marks a file as downloaded from outside, so the system checks it if it is ever opened (see platform.js). */
 function quarantine(file) {
-  if (process.platform !== "darwin") return Promise.resolve(false);
-  const stamp = Math.floor(Date.now() / 1000).toString(16);
-  return new Promise((resolve) => {
-    execFile("/usr/bin/xattr", ["-w", "com.apple.quarantine", `0081;${stamp};Nightside;`, file], (err) => resolve(!err));
-  });
+  return require("./platform").markDownloaded(file);
 }
 
 module.exports = { inspectFile, sha256File, quarantine, looksLikeText };
