@@ -115,6 +115,22 @@ function socksConnect(proxy, host, port, timeoutMs = 20000) {
   });
 }
 
+/**
+ * Whether Tor can reach the outside: a SOCKS CONNECT to a well-known host
+ * succeeds only once Tor has a working circuit. A Tor that runs but cannot
+ * reach the Tor network (a network that blocks it, or one still starting)
+ * answers the greeting yet fails here. Nothing is sent over the stream.
+ */
+async function probeTorOut(proxy, timeoutMs = 30000) {
+  try {
+    const sock = await socksConnect(proxy, "www.torproject.org", 443, timeoutMs);
+    sock.destroy();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a SOCKS5 proxy answers at host:port: the greeting only, no request. */
 function probeSocks(host, port, timeoutMs = 1500) {
   return new Promise((resolve) => {
@@ -261,4 +277,12 @@ function http2Get(u, socket, opts, timeoutMs, maxBytes) {
   });
 }
 
-module.exports = { fetchBytes, socksConnect, probeSocks, parseProxy, isLoopbackHost, torDown, TOR_DOWN };
+const TOR_OFFLINE = "TOR_OFFLINE";
+
+function torOffline() {
+  const e = new Error("Tor is running but cannot reach the Tor network.");
+  e.code = TOR_OFFLINE;
+  return e;
+}
+
+module.exports = { fetchBytes, socksConnect, probeSocks, probeTorOut, parseProxy, isLoopbackHost, torDown, torOffline, TOR_DOWN, TOR_OFFLINE };

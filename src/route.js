@@ -8,7 +8,7 @@
 
 "use strict";
 
-const { probeSocks, parseProxy, torDown } = require("./net");
+const { probeSocks, probeTorOut, parseProxy, torDown, torOffline } = require("./net");
 
 const CANDIDATES = ["socks5h://127.0.0.1:9150", "socks5h://127.0.0.1:9050"];
 
@@ -35,14 +35,14 @@ async function detect(app, probe = probeSocks) {
  * Tracks the route: whether Tor is on, which proxy answered, and whether the
  * last request through it worked (the onion mark in the top bar).
  */
-function createRouter({ probe = probeSocks, now = () => Date.now(), cacheMs = 30000 } = {}) {
-  let state = { proxy: null, foundAt: 0, reachable: null, checkedAt: 0, error: "" };
+function createRouter({ probe = probeSocks, probeOut = probeTorOut, now = () => Date.now(), cacheMs = 30000, outCacheMs = 300000 } = {}) {
+  let state = { proxy: null, foundAt: 0, reachable: null, checkedAt: 0, error: "", outAt: 0 };
 
   return {
     state: () => ({ ...state }),
     /** Forgets the found proxy, for example when the switch or the address changes. */
     reset() {
-      state = { proxy: null, foundAt: 0, reachable: null, checkedAt: 0, error: "" };
+      state = { proxy: null, foundAt: 0, reachable: null, checkedAt: 0, error: "", outAt: 0 };
     },
     /**
      * The route for the next request: { tor: false } with Tor off, else
@@ -62,6 +62,19 @@ function createRouter({ probe = probeSocks, now = () => Date.now(), cacheMs = 30
           throw torDown();
         }
       }
+      // A Tor that answers locally may still be unable to reach the Tor
+      // network. Check that it can get out (at most every 5 minutes) before
+      // anything is sent, so a blocked network fails in seconds, not minutes.
+      if (!state.outAt || now() - state.outAt > outCacheMs) {
+        if (!(await probeOut(state.proxy))) {
+          state.reachable = false;
+          state.checkedAt = now();
+          state.error = "Tor cannot reach the Tor network.";
+          state.foundAt = 0;
+          throw torOffline();
+        }
+        state.outAt = now();
+      }
       return { tor: true, proxy: state.proxy };
     },
     /** Records how the last request through Tor went. */
@@ -69,7 +82,10 @@ function createRouter({ probe = probeSocks, now = () => Date.now(), cacheMs = 30
       state.reachable = Boolean(ok);
       state.checkedAt = now();
       state.error = ok ? "" : String(error || "");
-      if (!ok) state.foundAt = 0;
+      if (!ok) {
+        state.foundAt = 0;
+        state.outAt = 0;
+      }
     },
   };
 }

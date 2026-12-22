@@ -78,7 +78,10 @@ async function checkInbox(store, app, inbox) {
   // Store anything a crashed earlier run left behind first.
   await store.absorb(inbox.id, new Map());
   const after = inbox.afterRead === "keep" ? ["--no-ack"] : inbox.ackFailed && inbox.source === "drop" ? ["--ack-failed"] : [];
-  const r = await cli.run(["inbox", ...where(app, inbox), "--out-dir", store.stagingDir(inbox.id), "--key", inbox.keyFile, ...after]);
+  // Through Tor a stuck connection gives up after 5 minutes instead of 10;
+  // a working check that downloads large files can still take that long.
+  const viaTor = Boolean(app && app.tor && (app.tor.always || app.tor.proxy));
+  const r = await cli.run(["inbox", ...where(app, inbox), "--out-dir", store.stagingDir(inbox.id), "--key", inbox.keyFile, ...after], { timeoutMs: viaTor ? 300000 : 600000 });
   // Store whatever was written, even when the run ended with an error.
   const added = await store.absorb(inbox.id, parseManifests(r.stdout));
   if (r.code === 0) await flushPendingAcks(store, app, inbox);
@@ -136,7 +139,7 @@ async function burnMessage(store, app, inbox, id) {
 async function listWaiting(store, app, inbox) {
   if (inbox.source !== "drop") return fail("listing needs a drop address, not a folder");
   if (!fs.existsSync(inbox.keyFile)) return fail(`key file not found: ${inbox.keyFile}`);
-  const r = await cli.run(["inbox", ...where(app, inbox), "--key", inbox.keyFile, "--list"]);
+  const r = await cli.run(["inbox", ...where(app, inbox), "--key", inbox.keyFile, "--list"], { timeoutMs: 90000 });
   if (r.code !== 0) return fail(r.error);
   const ids = [...r.stdout.matchAll(/^([a-z2-7]{52})\b/gm)].map((m) => m[1]);
   const stored = store.storedIds(inbox.id);

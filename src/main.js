@@ -533,6 +533,7 @@ function sendTor() {
 }
 
 const torDownResult = () => ({ ok: false, torDown: true, error: { title: cli.TOR_DOWN_TITLE, detail: cli.TOR_DOWN_DETAIL, raw: "" } });
+const torOfflineResult = () => ({ ok: false, torDown: true, torOffline: true, error: { title: cli.TOR_OFFLINE_TITLE, detail: cli.TOR_OFFLINE_DETAIL, raw: "" } });
 
 /**
  * The settings for the next command line call, routed: { app, route }, or
@@ -543,9 +544,9 @@ async function routing() {
     const r = await router.resolve(cfg.app);
     return { app: routedApp(cfg.app, r), route: r };
   } catch (err) {
-    if (err.code !== "TOR_DOWN") throw err;
+    if (err.code !== "TOR_DOWN" && err.code !== "TOR_OFFLINE") throw err;
     sendTor();
-    return { error: torDownResult() };
+    return { error: err.code === "TOR_OFFLINE" ? torOfflineResult() : torDownResult() };
   }
 }
 
@@ -553,7 +554,7 @@ async function routing() {
 function reportRoute(route, result) {
   if (!route || !route.tor) return;
   const title = result && result.error ? result.error.title : "";
-  const failed = Boolean(result && !result.ok && (result.torDown || title === cli.TOR_DOWN_TITLE || /could not be reached/.test(title)));
+  const failed = Boolean(result && !result.ok && (result.torDown || title === cli.TOR_DOWN_TITLE || /could not be reached|^Tor could not reach|^Tor is running but/.test(title)));
   router.report(!failed, title);
   sendTor();
 }
@@ -575,6 +576,7 @@ function guardInbox(fn, why) {
       return await fn(ib, ...rest);
     } catch (err) {
       if (err && err.code === "TOR_DOWN") return torDownResult();
+      if (err && err.code === "TOR_OFFLINE") return torOfflineResult();
       return { ok: false, error: { title: "Something went wrong.", detail: "", raw: err && err.message ? err.message : String(err) } };
     } finally {
       busyInboxes.delete(ib.id);
@@ -624,6 +626,7 @@ const safe = (fn) => async (...args) => {
     return await fn(...args);
   } catch (err) {
     if (err && err.code === "TOR_DOWN") return torDownResult();
+    if (err && err.code === "TOR_OFFLINE") return torOfflineResult();
     return fail(err && err.message ? err.message : String(err));
   }
 };
@@ -712,7 +715,7 @@ async function doLookup(address, dohOverride) {
     const unreachable = !r.ok && (r.torDown || r.step === "fetch" || r.step === "dns");
     reportRoute(route, unreachable ? { ok: false, error: { title: "could not be reached" } } : { ok: true });
   }
-  if (r.torDown) r.error.detail = cli.TOR_DOWN_DETAIL;
+  if (r.torDown && !r.torOffline) r.error.detail = cli.TOR_DOWN_DETAIL;
   if (r.ok) {
     r.token = newSource({ bytes: r.bytes, as: "descriptor", name: `Descriptor of ${r.address}` });
     delete r.bytes;

@@ -60,9 +60,20 @@ function dnsTrouble(r) {
  */
 function friendly(raw) {
   const r = String(raw || "");
+  // Anything that failed through the Tor proxy is a Tor problem first, even
+  // when the target was the DNS server.
+  const torHost = (r.match(/cannot reach https?:\/\/([^/\s;:]+)[^ ]* through the Tor proxy/i) || [])[1];
+  if (torHost) {
+    return {
+      title: `Tor could not reach ${torHost}.`,
+      detail: "Tor is running, but the connection through it failed or timed out. Tor may be slow right now, or this network may block it: try again, or in Tor Browser turn on a bridge (Snowflake or obfs4). You can also turn Tor off under Settings, Network.",
+      raw: r,
+    };
+  }
   const dns = dnsTrouble(r);
   if (dns) return { ...dns, raw: r };
   const table = [
+    [/gave up after \d+ seconds/i, "The drop took too long to answer.", "The app stopped waiting. The drop or the network may be slow; with Tor on, Tor may be slow or blocked on this network. Try again, or check Tor under Settings, Network."],
     [/no v=ns1 TXT record|name address does not resolve/i, "This name address has no Nightside record.", "The DNS record that links this address to a drop was not found. Check the address for typos, or ask the owner for the drop's https address."],
     [/cannot connect to the tor proxy|tor is not running/i, TOR_DOWN_TITLE, TOR_DOWN_DETAIL],
     [/cannot authenticate at that drop|not this key file's owner key/i, "This key file does not belong to this drop.", "Check that you picked the key file made for this drop. Each drop has its own key."],
@@ -81,6 +92,9 @@ function friendly(raw) {
 }
 
 const TOR_DOWN_TITLE = "Tor is not running. Start Tor Browser or the tor service, then try again.";
+const TOR_OFFLINE_TITLE = "Tor is running but cannot reach the Tor network.";
+const TOR_OFFLINE_DETAIL =
+  "This network may block Tor, or Tor is still starting. In Tor Browser, choose Configure connection and turn on a bridge (Snowflake or obfs4), then try again. Or turn Tor off under Settings, Network to connect directly.";
 const TOR_DOWN_DETAIL = "Tor is turned on, so nothing is sent until Tor answers. You can turn it off under Settings, Network.";
 
 function torDownError() {
@@ -126,11 +140,15 @@ function run(args, opts = {}) {
       { timeout: opts.timeoutMs || 10 * 60 * 1000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, signal: opts.signal },
       (err, stdout, stderr) => {
         const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+        // Stopped by our own time limit: say so, instead of an empty error.
+        const timedOut = Boolean(err && err.killed && err.signal);
+        const secs = Math.round((opts.timeoutMs || 10 * 60 * 1000) / 1000);
         resolve({
           code,
           stdout: String(stdout || ""),
           stderr: String(stderr || ""),
-          error: code === 0 ? null : errorLine(stderr, err && err.message),
+          timedOut,
+          error: code === 0 ? null : timedOut ? `gave up after ${secs} seconds without an answer` : errorLine(stderr, err && err.message),
         });
       },
     );
@@ -154,4 +172,4 @@ async function supportsAck() {
   return ackSupport;
 }
 
-module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs, supportsAck, torDownError, TOR_DOWN_TITLE, TOR_DOWN_DETAIL };
+module.exports = { cliPath, run, errorLine, friendly, routeArgs, testArgs, supportsAck, torDownError, TOR_DOWN_TITLE, TOR_OFFLINE_TITLE, TOR_OFFLINE_DETAIL, TOR_DOWN_DETAIL };

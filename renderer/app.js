@@ -872,11 +872,11 @@ async function runCheck() {
   $("wiz-check-lead").textContent = "Something needs your attention.";
   wz.failStep = r.step === "key" ? 2 : 1;
   // Tor is on but not running: offer to switch it off for now, or to get it.
-  const torDown = /^Tor is not running/i.test(r.error.title || "");
+  const torDown = /^Tor (is not running|is running but cannot reach|could not reach)/i.test(r.error.title || "");
   $("wiz-fix").hidden = torDown;
   $("wiz-tor-off").hidden = !torDown;
   $("wiz-get-tor").hidden = !torDown;
-  if (torDown) $("wiz-fail-detail").textContent = "Tor is turned on, so the app sends nothing until Tor answers. Turn it off to connect directly for now (you can turn it back on under Settings, Network), or open Tor Browser and try again.";
+  if (torDown && /^Tor is not running/i.test(r.error.title)) $("wiz-fail-detail").textContent = "Tor is turned on, so the app sends nothing until Tor answers. Turn it off to connect directly for now (you can turn it back on under Settings, Network), or open Tor Browser and try again.";
   (torDown ? $("wiz-tor-off") : $("wiz-fix")).focus();
 }
 

@@ -149,3 +149,27 @@ test("tor: with Tor on and no proxy, nothing leaves, and nothing falls back to t
     web.srv.close();
   }
 });
+
+test("a Tor that answers but cannot reach the Tor network fails fast with its own message", async () => {
+  const app = { tor: { always: true, proxy: "" } };
+  let outCalls = 0;
+  const blocked = createRouter({ probe: async () => true, probeOut: async () => (outCalls++, false) });
+  await assert.rejects(blocked.resolve(app), (e) => e.code === "TOR_OFFLINE");
+  assert.equal(blocked.state().reachable, false);
+  // Once Tor gets out, the check is cached for a while.
+  let clock = 0;
+  let out = 0;
+  const ok = createRouter({ probe: async () => true, probeOut: async () => (out++, true), now: () => clock });
+  clock = 1;
+  await ok.resolve(app);
+  clock = 1000;
+  await ok.resolve(app);
+  assert.equal(out, 1);
+  assert.ok(outCalls >= 1);
+});
+
+test("errors through Tor name Tor, and timeouts say so", () => {
+  const f = cli.friendly("cannot reach https://dns.quad9.net through the Tor proxy at 127.0.0.1:9050: the Tor proxy closed the connection during the SOCKS handshake");
+  assert.equal(f.title, "Tor could not reach dns.quad9.net.");
+  assert.equal(cli.friendly("gave up after 90 seconds without an answer").title, "The drop took too long to answer.");
+});
