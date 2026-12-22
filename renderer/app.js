@@ -191,6 +191,7 @@ function workText(id, why, tor) {
     "tor-test": "Testing the Tor connection...",
     send: tor ? "Sending your message through Tor..." : "Sending your message...",
     receipt: `Checking for replies${via}...`,
+    qr: "Opening the message read from QR codes...",
   }[why] || `Working on ${name}...`;
 }
 
@@ -2267,6 +2268,7 @@ async function openShare(ib) {
   $("share-note").hidden = !r.note;
   $("share-actions").hidden = false;
   $("share-copy").disabled = !r.keyAddress;
+  if (window.qrView) qrView.shareHook(ib);
 }
 
 async function shareDone(r, text) {
@@ -2445,6 +2447,7 @@ function paintInspector() {
   $("insp-full-row").hidden = !insp.canFull;
   $("insp-hint").textContent = insp.stored ? "Stored messages keep the manifest as it was printed; no envelope is kept for them." : "";
   $("insp-note").textContent = "";
+  if (window.qrView) qrView.inspectorHook(insp);
 }
 
 async function inspectFull() {
@@ -2836,6 +2839,7 @@ function composeDone(r, seal) {
   $("compose-done").hidden = false;
   $("compose-done-title").textContent = seal ? "Sealed and saved" : s.status === "pending" ? "Not fully sent yet" : "Sent";
   const who = s.toName || s.to;
+  if (window.qrView) qrView.composeHook(seal ? r.qrToken : null);
   $("compose-done-text").textContent = seal
     ? `Your message for ${who} is sealed and saved as ${r.file}. Only the owner can open it.`
     : s.status === "pending"
@@ -3346,6 +3350,7 @@ api.onMenu(async (action) => {
   else if (action === "inspect-message" && !$("view-inbox").hidden && !sentMode) inspectMessage();
   else if (action === "compose") openCompose();
   else if (action === "sent") openSent();
+  else if (action === "read-qr" && window.qrView) qrView.openReader();
 });
 api.onTor(paintTor);
 api.onBusy(paintBusy);

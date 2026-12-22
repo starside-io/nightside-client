@@ -16,6 +16,7 @@ APP="Nightside.app"
   --icon=build/icon.icns \
   --app-bundle-id=io.starside.nightside-client \
   --app-version="$(node -p "require('./package.json').version")" \
+  --usage-description.Camera="Nightside reads QR codes of sealed messages with the camera. Nothing from the camera is saved." \
   --out=dist \
   --overwrite \
   --prune=true \

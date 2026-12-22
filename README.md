@@ -34,6 +34,15 @@ message are kept in the vault behind your passphrase (in memory only in no-trace
 only after Touch ID or the passphrase, and used by the app itself to check for answers. Import
 receipt follows a message sent from somewhere else, such as a drop's web page.
 
+**QR codes** carry a sealed message where there is no network. After "Seal to a file instead",
+or from the inspector, "Show as QR codes" shows it one big code at a time ("Code 3 of 7"), with
+Play to cycle them for a phone camera, a choice between Most data (the default) and Easier to
+scan, and Save for printing (one SVG file per code, with stronger error correction). Settings,
+Share shows a drop's address card the same way. **Tools, Read QR Codes** rebuilds a message
+from screenshots, photos or SVG files of the codes, or from the camera, says which codes are
+still missing, and opens the message straight into the inbox whose key opens it. The codes are
+decoded in a separate sandboxed process with no file system or network access, by jsQR 1.4.0.
+
 Attached files are typed from their bytes, not their names. Programs, scripts, archives
 and files whose name does not match their contents are flagged and never opened by the
 app; images and PDFs open in Preview, plain text inside the app. Every stored file gets

@@ -27,6 +27,7 @@ const compose = require("./compose");
 const { createSentBox } = require("./sent");
 const safety = require("./safety");
 const printMark = require("../renderer/printmark");
+const { registerQrIpc } = require("./qr-ipc");
 
 app.setName("Nightside Client");
 // For tests: keep the data somewhere else than the real store.
@@ -90,6 +91,8 @@ let lastAutoReceipts = 0;
 // Last check per inbox and the last health result (spec 13), session memory only.
 const lastChecks = new Map();
 const healthTrouble = new Map();
+// QR codes (specs 18 and 19): set up with the other IPC handlers.
+let qrIpc = null;
 
 const keychain = {
   encrypt: (buf) => safeStorage.encryptString(buf.toString("base64")),
@@ -225,6 +228,7 @@ async function lock() {
   if (locked || !isProtected() || converting) return false;
   locked = true;
   sources.clear();
+  if (qrIpc) qrIpc.closeAll();
   composeLookups.clear();
   // Locking ends a no-trace session (spec 07), and its receipt words with it.
   if (mode === "memory") sentBox.clearMemory();
@@ -304,7 +308,7 @@ function updateMenu() {
   const item = m && m.getMenuItemById("lock-now");
   if (item) item.enabled = isProtected() && !locked;
   const open = !locked && Boolean(store);
-  for (const id of ["lookup", "contacts", "inspect-file", "tor", "compose", "sent"]) {
+  for (const id of ["lookup", "contacts", "inspect-file", "read-qr", "tor", "compose", "sent"]) {
     const it = m && m.getMenuItemById(id);
     if (it) it.enabled = open;
   }
@@ -366,6 +370,7 @@ function buildMenu() {
           { id: "lookup", label: "Look Up an Address...", accelerator: "CmdOrCtrl+Shift+L", click: sendMenu("lookup") },
           { id: "contacts", label: "Contacts", accelerator: "CmdOrCtrl+Shift+K", click: sendMenu("contacts") },
           { id: "inspect-file", label: "Inspect a File...", accelerator: "CmdOrCtrl+Shift+O", click: sendMenu("inspect-file") },
+          { id: "read-qr", label: "Read QR Codes...", click: sendMenu("read-qr") },
           { type: "separator" },
           { id: "tor", label: "Route Through Tor", type: "checkbox", checked: torOn(cfg.app), click: (item) => setTor(item.checked) },
         ],
@@ -516,6 +521,8 @@ function createWindow() {
     },
   });
   harden(win.webContents.session);
+  // The camera, only while the QR reader asks for it (spec 19).
+  if (qrIpc) qrIpc.permissions(win.webContents.session, () => win);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.once("ready-to-show", () => {
@@ -1266,7 +1273,9 @@ function registerSendingIpc() {
         const where = keepWordsFor(rec, t.words);
         saveRecord(rec, plan);
         notifySent();
-        return { ok: true, sent: publicSent(rec), wordsWhere: where, words: where === "memory" ? t.words : undefined, file: path.basename(d.filePath) };
+        // The saved file can be shown as QR codes (spec 18).
+        const qrToken = newSource({ path: d.filePath, name: path.basename(d.filePath) });
+        return { ok: true, sent: publicSent(rec), wordsWhere: where, words: where === "memory" ? t.words : undefined, file: path.basename(d.filePath), qrToken };
       }),
     ),
   );
@@ -2184,6 +2193,39 @@ function registerIpc() {
   );
 
   registerSendingIpc();
+  qrIpc = registerQrIpc({
+    ipcMain,
+    dialog,
+    shell,
+    BrowserWindow,
+    session,
+    systemPreferences,
+    app,
+    cli,
+    open,
+    safe,
+    fail,
+    noScratch: () => (mode !== "disk" && !ram ? noRamError() : null),
+    noRamError,
+    store: () => store,
+    win: () => win,
+    sources,
+    newSource,
+    findInbox,
+    inboxes: () => cfg.inboxes,
+    keyFingerprint: inbox.keyFingerprint,
+    lookup: (address) => doLookup(address, ""),
+    parseAddress: lookups.parseAddress,
+    parseDescriptorText: lookups.parseDescriptorText,
+    parseManifests: inbox.parseManifests,
+    contactMatch,
+    busy: busyInboxes,
+    changed: () => {
+      invalidate();
+      updateBadge();
+    },
+    mode: () => mode,
+  });
 }
 
 app.whenReady().then(async () => {
@@ -2269,6 +2311,7 @@ app.on("will-quit", (e) => {
     try {
       // A conversion or a check finishes first, so nothing is left half written.
       await whenIdle();
+      if (qrIpc) await qrIpc.closeAll();
       await closeStore();
       await dropRam();
     } finally {

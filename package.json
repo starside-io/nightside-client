@@ -13,7 +13,8 @@
     "build:win": "scripts/build-win.sh"
   },
   "dependencies": {
-    "@starside-io/nightside-cli": "1.1.0"
+    "@starside-io/nightside-cli": "1.1.0",
+    "jsqr": "1.4.0"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
