@@ -99,6 +99,16 @@ contextBridge.exposeInMainWorld("nightside", {
   openSentFile: call("sent:openFile"),
   setKeepCopy: call("sent:setKeepCopy"),
   onSentChanged: (fn) => ipcRenderer.on("sent:changed", () => fn()),
+  // New drop wizard (spec 20). The page gets a token for the drop being made, never its paths.
+  newDropPresets: call("newdrop:presets"),
+  newDropFolder: call("newdrop:folder"),
+  newDropMakeKey: call("newdrop:makeKey"),
+  newDropSign: call("newdrop:sign"),
+  newDropDns: call("newdrop:dns"),
+  newDropReveal: call("newdrop:reveal"),
+  newDropDocs: call("newdrop:docs"),
+  newDropInbox: call("newdrop:inbox"),
+  newDropForget: call("newdrop:forget"),
   // Menu
   onMenu: (fn) => ipcRenderer.on("menu", (_e, action) => fn(String(action))),
   setMenuContext: (ctx) => ipcRenderer.send("menu:context", { message: Boolean(ctx && ctx.message) }),

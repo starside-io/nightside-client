@@ -258,8 +258,8 @@ function confirmDialog({ title, text, ok, danger, extra }) {
 // ---------- views ----------
 
 function showView(name) {
-  for (const v of ["lock", "welcome", "wizard", "inbox", "settings", "lookup", "compose"]) $(`view-${v}`).hidden = v !== name;
-  $("bar-actions").hidden = name === "welcome" || name === "wizard" || name === "lock";
+  for (const v of ["lock", "welcome", "wizard", "newdrop", "inbox", "settings", "lookup", "compose"]) $(`view-${v}`).hidden = v !== name;
+  $("bar-actions").hidden = name === "welcome" || name === "wizard" || name === "newdrop" || name === "lock";
   $("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
   if (name !== "inbox") showError(null);
   api.setMenuContext({ message: name === "inbox" && Boolean(current) });
@@ -816,7 +816,7 @@ function gotoStep(i) {
   $("wiz-error").hidden = true;
   $("wiz-back").hidden = i === 0 || name === "done";
   $("wiz-cancel").hidden = name === "done";
-  $("wiz-next").textContent = name === "after" ? "Save inbox" : name === "done" ? "Open my inbox" : "Continue";
+  $("wiz-next").textContent = name === "after" ? "Save inbox" : name === "done" ? (wz.onFinish ? "Continue" : "Open my inbox") : "Continue";
   $("wiz-next").disabled = name === "check";
   wizardSync();
   const section = document.querySelector(`.wiz-step[data-step="${name}"]`);
@@ -952,6 +952,12 @@ function renderDone() {
 }
 
 async function finishWizard() {
+  // Opened by the new drop wizard (spec 20): it takes over from here.
+  if (wz.onFinish) {
+    const { onFinish, saved } = wz;
+    wz = null;
+    return onFinish(saved);
+  }
   const id = wz.saved ? wz.saved.id : null;
   wz = null;
   scope = { inboxId: st.inboxes.length > 1 ? null : id, filter: "inbox", query: "" };
@@ -971,7 +977,8 @@ async function cancelWizard() {
   }
   const back = wz.returnTo;
   wz = null;
-  if (back === "settings") openSettings();
+  if (back === "newdrop") showView("newdrop");
+  else if (back === "settings") openSettings();
   else if (st.inboxes.length === 0) showView("welcome");
   else {
     showView("inbox");

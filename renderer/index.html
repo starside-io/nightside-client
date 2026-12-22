@@ -8,6 +8,7 @@
     />
     <title>Nightside</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="newdrop.css" />
   </head>
   <body>
     <header class="bar">
@@ -96,8 +97,11 @@
             <li><b>The drop address</b>, for example <code>https://example.com/nightside/v1</code> or <code>tips@example.com</code>.</li>
             <li><b>A key file</b>, usually called <code>key.cbor</code>. It opens your messages. Keep it private.</li>
           </ol>
-          <p>The Nightside guide explains how to set one up.</p>
-          <button id="welcome-docs" type="button">Open the setup guide</button>
+          <p>Or make a new drop yourself: this app makes its key and its signed address card, and explains how to put it online.</p>
+          <div class="row">
+            <button id="welcome-newdrop" type="button" class="primary">Make a new drop</button>
+            <button id="welcome-docs" type="button">Open the setup guide</button>
+          </div>
         </div>
       </div>
     </main>
@@ -138,6 +142,7 @@
               <li><code>tips@example.com</code> a name address</li>
               <li><code>ns1:abcd...@example.com</code> a key address</li>
             </ul>
+            <p class="hint">No drop yet? <button id="wiz-newdrop" type="button" class="link small">Make a new drop</button></p>
             <div id="wiz-doh-row" class="card soft" hidden>
               <h3>One more thing for name addresses</h3>
               <p class="hint">An address like <code>tips@example.com</code> is looked up through a secure DNS server. That server can see which address you looked up, so pick one you trust. Recommended: Control D and NextDNS, which say their free servers keep no logs of who asks, and Quad9, a Swiss non-profit that says it keeps no IP addresses. Cloudflare keeps anonymised logs for about a day. With Tor turned on, the server cannot see who asked at all. You can change it later under Settings, Network.</p>
@@ -252,6 +257,184 @@
           <button id="wiz-back" type="button">Back</button>
           <span class="grow"></span>
           <button id="wiz-next" type="button" class="primary">Continue</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- New drop wizard (spec 20): markup here, behaviour in newdrop.js, look in newdrop.css -->
+    <main id="view-newdrop" class="view wizard" hidden>
+      <div class="wizard-card">
+        <div class="wizard-top">
+          <ol class="steps" id="nd-steps" aria-label="New drop steps"></ol>
+          <button id="nd-cancel" type="button" class="link">Cancel</button>
+        </div>
+
+        <section class="nd-step" data-step="name">
+          <h2 tabindex="-1">Name your new drop</h2>
+          <p class="lead">A drop is the place on the web where people leave sealed messages for you. Only you see its name here. It also names the folder on this Mac that keeps the drop's key.</p>
+          <label class="field-label" for="nd-name">Drop name</label>
+          <input id="nd-name" type="text" maxlength="80" placeholder="Tip line" autocomplete="off" />
+          <div class="suggest" id="nd-name-suggest">
+            <button type="button" data-v="Contact form">Contact form</button>
+            <button type="button" data-v="Tip line">Tip line</button>
+            <button type="button" data-v="File drop">File drop</button>
+          </div>
+          <p class="hint" id="nd-folder-note"></p>
+          <p class="hint" id="nd-name-locked" hidden>The key is made, so the name and its folder stay as they are. To use another name, cancel and start again.</p>
+        </section>
+
+        <section class="nd-step" data-step="key" hidden>
+          <h2 tabindex="-1">Make the drop's key</h2>
+          <p class="lead">The key is a small file, <code>key.cbor</code>, that only you hold. It opens every message sent to this drop and proves to senders that the drop is yours. The Nightside tools make it on this Mac; it never leaves it unless you copy it.</p>
+          <div id="nd-key-make" class="key-pick">
+            <button id="nd-make-key" type="button" class="primary">Make the key</button>
+            <span class="hint" id="nd-key-where"></span>
+          </div>
+          <p id="nd-key-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Making the key...</span></p>
+          <div id="nd-key-made" hidden>
+            <div class="card ok">
+              <h3>Your key is made</h3>
+              <p><b id="nd-key-name">key.cbor</b> <span class="hint" id="nd-key-folder"></span></p>
+              <p class="hint">This is your drop's fingerprint. Senders can compare it with the one their app shows, by eye with the drawing or letter by letter, to be sure the drop is yours.</p>
+              <div class="owner-line">
+                <div id="nd-chart" class="chart-box large" aria-hidden="true"></div>
+                <p class="fingerprint fp-grid" id="nd-fingerprint"></p>
+              </div>
+              <div class="row"><button id="nd-show-key" type="button">Show in Finder</button></div>
+            </div>
+            <div class="card warn nd-backup">
+              <h3>Copy this key file somewhere safe</h3>
+              <p><b>Without it you cannot read your messages.</b> Nobody can open them for you, not even us. If this computer breaks or is lost, the key goes with it.</p>
+              <ul class="plain">
+                <li>Copy <code>key.cbor</code> to an encrypted USB stick and keep it somewhere safe, away from this computer.</li>
+                <li>Never put it in a synced folder: iCloud Drive, OneDrive, Dropbox or Google Drive keep a copy on their servers.</li>
+                <li>Never email it or send it in a chat. Anyone with this file can read your messages.</li>
+              </ul>
+              <p id="nd-key-synced" class="nd-synced" hidden></p>
+              <label class="check"><input id="nd-backup-ok" type="checkbox" /> I understand. I will copy the key file to a safe place.</label>
+            </div>
+          </div>
+        </section>
+
+        <section class="nd-step" data-step="where" hidden>
+          <h2 tabindex="-1">What kind of drop, and where it will live</h2>
+          <p class="lead">Pick what the drop is for. It sets what people can send and how long the drop keeps it. You can make another drop later for something else.</p>
+          <div class="choice-cards stack" id="nd-presets"></div>
+          <div id="nd-custom" class="card soft" hidden>
+            <h3>Custom settings</h3>
+            <p class="hint">What the drop takes. Each kind has its own rules for answers and keeping.</p>
+            <div id="nd-custom-profiles" class="nd-custom-profiles"></div>
+            <label class="field-label" for="nd-size">Largest message, files included</label>
+            <select id="nd-size" class="narrow-select"></select>
+            <label class="field-label" for="nd-accept">Message types (optional)</label>
+            <input id="nd-accept" type="text" spellcheck="false" autocomplete="off" placeholder="Made from the kinds above, such as tip/v1" />
+            <p class="hint">Leave empty unless a form or tool asks for a type of its own. Separate several with commas.</p>
+          </div>
+          <label class="field-label" for="nd-http">The drop's web address</label>
+          <input id="nd-http" type="text" spellcheck="false" autocomplete="off" placeholder="https://tips.example.com/v1" />
+          <p class="hint">The address your server will answer on. Ask whoever runs your website which one to use. It starts with https://, and a short path such as /v1 keeps it apart from the rest of your site. Only one drop can live on each host name, such as tips.example.com.</p>
+          <label class="field-label" for="nd-onion">Onion address (optional)</label>
+          <input id="nd-onion" type="text" spellcheck="false" autocomplete="off" placeholder="http://...onion/v1" />
+          <p class="hint">Only if you also run the drop as a Tor onion service. Sources who use Tor Browser can then reach it without leaving a trace on the open web. Leave empty if you do not know.</p>
+        </section>
+
+        <section class="nd-step" data-step="sign" hidden>
+          <h2 tabindex="-1">Sign your drop's address card</h2>
+          <p class="lead">The address card tells senders' apps where your drop is, what it takes and which key is yours. Your key signs it, so nobody can change it or swap in their own key without senders noticing. The server serves this card; it never gets your key.</p>
+          <dl class="summary" id="nd-sign-summary"></dl>
+          <div class="row" id="nd-sign-row"><button id="nd-sign" type="button" class="primary">Sign the address card</button></div>
+          <p id="nd-sign-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Signing...</span></p>
+          <div id="nd-signed" class="card ok" hidden>
+            <h3>Signed and checked</h3>
+            <p>Saved as <b id="nd-signed-file">descriptor.cbor</b> <span class="hint" id="nd-signed-folder"></span>. The signatures verify and the key is yours. This file is public: it goes on your server.</p>
+            <dl id="nd-signed-facts" class="facts compact"></dl>
+            <div class="row"><button id="nd-show-card" type="button">Show in Finder</button></div>
+          </div>
+        </section>
+
+        <section class="nd-step" data-step="dns" hidden>
+          <h2 tabindex="-1">A short name address (optional)</h2>
+          <p class="lead">Instead of the long web address, people can write to a name like <code>tips@example.com</code>. It works with a record you add to your domain's DNS, at the company where your domain is managed. No website change is needed for it. Skip this if you do not manage a domain.</p>
+          <label class="field-label" for="nd-name-address">Name address you want</label>
+          <div class="row tight">
+            <input id="nd-name-address" type="text" spellcheck="false" autocomplete="off" placeholder="tips@example.com" />
+            <button id="nd-make-dns" type="button">Make the record</button>
+          </div>
+          <div id="nd-dns" class="card soft" hidden>
+            <h3>Add this record at your DNS provider</h3>
+            <p class="hint">Sign in where your domain is managed (your registrar, or a DNS service such as Cloudflare), open the DNS settings of <b id="nd-dns-domain"></b>, and add a new record with these values.</p>
+            <dl class="nd-record">
+              <dt>Type</dt><dd><code id="nd-dns-type">TXT</code></dd>
+              <dt>Name</dt><dd><code id="nd-dns-name"></code> <button id="nd-copy-name" type="button" class="link small">Copy</button></dd>
+              <dt>Value</dt><dd><code id="nd-dns-value"></code> <button id="nd-copy-value" type="button" class="link small">Copy</button></dd>
+              <dt>TTL</dt><dd><code id="nd-dns-ttl"></code> seconds (or the provider's default)</dd>
+            </dl>
+            <p class="hint">Some providers add the domain to the name for you: then type only <code id="nd-dns-short"></code>. A name address is only as trustworthy as your DNS provider. When the stakes are high, share the key address from your fingerprint card instead.</p>
+            <span class="saved-note" id="nd-dns-copied" role="status" aria-live="polite"></span>
+          </div>
+        </section>
+
+        <section class="nd-step" data-step="host" hidden>
+          <h2 tabindex="-1">Put your drop online</h2>
+          <p class="lead">Your drop needs a server that is always on. This app does not set one up, because every host works differently. Give these instructions to whoever runs your website, or follow the guide yourself.</p>
+          <div class="card soft">
+            <h3>What the server must serve</h3>
+            <ol class="nd-host-list">
+              <li><b>Your signed address card</b>, the file <code>descriptor.cbor</code>, at <span id="nd-host-wellknown"></span>. It always sits at <code>/.well-known/nightside</code> on the host, whatever path your address has.</li>
+              <li><b>The drop itself</b> at <span id="nd-host-addr"></span> and every path under it, where senders leave messages and you collect them.</li>
+            </ol>
+            <p>The Nightside drop server does both. It runs behind a web server with https, or a Tor onion service:</p>
+            <pre id="nd-host-cmd"></pre>
+            <div class="row">
+              <button id="nd-copy-cmd" type="button">Copy the command</button>
+              <button id="nd-show-card2" type="button">Show the address card in Finder</button>
+              <span class="saved-note" id="nd-cmd-copied" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="card warn">
+            <h3>Only the address card goes on the server</h3>
+            <p>Never copy <code>key.cbor</code> to the server or to anyone who runs it. The server only stores sealed messages it cannot open.</p>
+          </div>
+          <div class="card soft">
+            <h3>For whoever sets up the server</h3>
+            <ul class="plain">
+              <li>The web server in front must pass paths unchanged and allow a long Authorization header (7,168 characters).</li>
+              <li>Turn off its access log for the drop, so it keeps no record of who sent what.</li>
+              <li id="nd-host-receipts">Keep receipts on (do not use <code>--no-receipts</code>), so senders can read your answers.</li>
+            </ul>
+            <div class="row">
+              <button id="nd-doc-drop" type="button">Guide: Run a drop</button>
+              <button id="nd-doc-quick" type="button" class="link">Quick start</button>
+              <button id="nd-doc-several" type="button" class="link">Several drops</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="nd-step" data-step="inbox" hidden>
+          <h2 tabindex="-1">Read your drop here</h2>
+          <div id="nd-inbox-ask">
+            <p class="lead">Once the server is running, add the drop to this app as an inbox. The app first checks that the drop answers and that your new key owns it. Nothing is saved until you say so.</p>
+            <div class="row"><button id="nd-add-inbox" type="button" class="primary">My drop is online: add it as an inbox</button></div>
+            <p class="hint">Not online yet? Close this with Cancel. Your key and address card stay in <span id="nd-inbox-folder"></span>, and you can add the inbox later with Add inbox, choosing that key.</p>
+          </div>
+          <div id="nd-health" hidden>
+            <p class="lead" id="nd-health-lead">Checking your new drop...</p>
+            <p id="nd-health-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Checking the drop...</span></p>
+            <div id="nd-health-body"></div>
+            <div class="row">
+              <button id="nd-health-again" type="button">Check again</button>
+              <button id="nd-share" type="button" class="primary">Show the fingerprint card</button>
+            </div>
+            <p class="hint">The fingerprint card has your key address as a QR code and the fingerprint drawing. Share it, so people can check they write to the real you.</p>
+          </div>
+        </section>
+
+        <p id="nd-error" class="error inline" role="alert" hidden></p>
+        <details id="nd-error-raw-box" class="nd-raw" hidden><summary>Technical details</summary><pre id="nd-error-raw"></pre></details>
+        <div class="wizard-nav">
+          <button id="nd-back" type="button">Back</button>
+          <span class="grow"></span>
+          <button id="nd-next" type="button" class="primary">Continue</button>
         </div>
       </div>
     </main>
@@ -631,6 +814,7 @@
         <section class="pane" data-pane="inboxes">
           <div class="pane-head">
             <h3>Inboxes</h3>
+            <button id="settings-newdrop" type="button">New drop</button>
             <button id="settings-add" type="button" class="primary">Add inbox</button>
           </div>
           <p class="lead">Each inbox is one drop and its key.</p>
@@ -931,5 +1115,6 @@
     <script src="printmark.js"></script>
     <script src="qr.js"></script>
     <script src="app.js"></script>
+    <script src="newdrop.js"></script>
   </body>
 </html>
