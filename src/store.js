@@ -12,6 +12,12 @@
 //                                    run and a 'stored' marker is left behind,
 //                                    so the CLI does not fetch them again
 //   outgoing/                        reply text handed to the CLI, removed after use
+//   sent/<sentId>/                   one sent message (spec 16): record.json,
+//                                    the kept copies of its files (file-n) and
+//                                    the parts of the owner's reply (reply-part-n).
+//                                    Receipt words are never here: only in the vault.
+//   uploads/                         the command line's --state-dir for sends
+//                                    that wait to be resumed (sealed bytes only)
 //
 // The encrypted (spec 05) and memory (spec 07) backends keep this interface:
 // see createBlobStore below. Their plain scratch folder (staging, outgoing,
@@ -32,6 +38,14 @@ const MAX_PREVIEW = 25 * 1024 * 1024;
 const MAX_TEXT_PREVIEW = 512 * 1024;
 // Files the inspector may read back (spec 14): public facts, never a part.
 const RAW_FILES = ["manifest.txt", "reply-to"];
+// Sent box (spec 16): an id per sent message, and the names of its files.
+const SENT_RE = /^[a-z2-7]{16}$/;
+const SENT_NAME_RE = /^(record\.json|file-\d{1,3}|reply-part-\d{1,3})$/;
+
+function checkSent(id, name) {
+  if (!SENT_RE.test(String(id))) throw new Error("bad sent id");
+  if (name !== undefined && !SENT_NAME_RE.test(String(name))) throw new Error("bad sent file name");
+}
 
 function readJson(file) {
   try {
@@ -89,6 +103,7 @@ function createDiskStore(dataDir) {
     inbox: path.join(dataDir, "inbox"),
     staging: path.join(dataDir, "staging"),
     outgoing: path.join(dataDir, "outgoing"),
+    sent: path.join(dataDir, "sent"),
   };
 
   function ensure() {
@@ -419,6 +434,57 @@ function createDiskStore(dataDir) {
     return true;
   }
 
+
+  // ---------- sent box (spec 16) ----------
+
+  const sentDir = (id) => {
+    checkSent(id);
+    return path.join(root.sent, id);
+  };
+  function sentIds() {
+    ensure();
+    return fs.readdirSync(root.sent).filter((n) => SENT_RE.test(n));
+  }
+  function sentGet(id, name) {
+    checkSent(id, name);
+    try {
+      return fs.readFileSync(path.join(sentDir(id), name));
+    } catch {
+      return null;
+    }
+  }
+  function sentPut(id, name, buf) {
+    checkSent(id, name);
+    writeFileAtomic(path.join(sentDir(id), name), buf);
+  }
+  async function sentDelete(id) {
+    await fsp.rm(sentDir(id), { recursive: true, force: true });
+  }
+  /** A named copy of a kept file or reply part, for Finder or Preview. */
+  async function sentExport(id, name, displayName) {
+    const buf = sentGet(id, name);
+    if (!buf) return null;
+    const dir = path.join(sentDir(id), "open");
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, safeName(displayName, name));
+    await fsp.writeFile(file, buf, { mode: 0o600 });
+    await safety.quarantine(file);
+    return file;
+  }
+  /** A fresh folder for the command line's output (reply parts), removed after use. */
+  async function sentScratch() {
+    ensure();
+    const dir = path.join(root.outgoing, crypto.randomUUID());
+    await fsp.mkdir(dir, { mode: 0o700 });
+    return { dir, cleanup: () => fsp.rm(dir, { recursive: true, force: true }) };
+  }
+  /** The command line's --state-dir for sends that wait to be resumed. */
+  function uploadsDir() {
+    const d = path.join(dataDir, "uploads");
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    return d;
+  }
+
   const pendingFile = path.join(dataDir, "pending-acks.json");
   const pendingAcks = () => readJson(pendingFile) || [];
   function setPendingAcks(list) {
@@ -438,6 +504,13 @@ function createDiskStore(dataDir) {
 
   return {
     kind: "disk",
+    sentIds,
+    sentGet,
+    sentPut,
+    sentDelete,
+    sentExport,
+    sentScratch,
+    uploadsDir,
     rawFile,
     scratch: () => dataDir,
     replyDir: async (inboxId, id) => ({ dir: messageDir(inboxId, id), cleanup: async () => {} }),
@@ -779,8 +852,56 @@ function createBlobStore({ kind, blobs, scratchRoot, dataDir }) {
     return true;
   }
 
+
+  // ---------- sent box (spec 16) ----------
+
+  const sentRel = (id, name) => {
+    checkSent(id, name);
+    return `_sent/${id}/${name}`;
+  };
+  function sentIds() {
+    const out = new Set();
+    for (const k of blobs.keys()) {
+      const m = k.match(/^_sent\/([a-z2-7]{16})\//);
+      if (m) out.add(m[1]);
+    }
+    return [...out];
+  }
+  async function sentExport(id, name, displayName) {
+    const buf = blobs.get(sentRel(id, name));
+    if (!buf) return null;
+    const dir = path.join(needScratch(), "open", crypto.randomUUID());
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, safeName(displayName, name));
+    await fsp.writeFile(file, buf, { mode: 0o600 });
+    buf.fill(0);
+    await safety.quarantine(file);
+    return file;
+  }
+  async function sentScratch() {
+    const dir = path.join(outgoingDir(), crypto.randomUUID());
+    await fsp.mkdir(dir, { mode: 0o700 });
+    return { dir, cleanup: () => fsp.rm(dir, { recursive: true, force: true }) };
+  }
+  // On the RAM disk: a send waiting to be resumed lasts until the app locks or quits.
+  function uploadsDir() {
+    const d = path.join(needScratch(), "uploads");
+    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    return d;
+  }
+
   return {
     kind,
+    sentIds,
+    sentGet: (id, name) => blobs.get(sentRel(id, name)),
+    sentPut: (id, name, buf) => blobs.put(sentRel(id, name), Buffer.from(buf)),
+    sentDelete: async (id) => {
+      checkSent(id);
+      blobs.delMany(blobs.keys().filter((k) => k.startsWith(`_sent/${id}/`)));
+    },
+    sentExport,
+    sentScratch,
+    uploadsDir,
     rawFile: (inboxId, id, name) => {
       if (!RAW_FILES.includes(name)) return null;
       try {
@@ -836,9 +957,15 @@ function plainMessages(dataDir) {
   return out;
 }
 
+/** The sent messages kept as plain folders: [id]. */
+function plainSent(dataDir) {
+  const root = path.join(dataDir, "sent");
+  return fs.existsSync(root) ? fs.readdirSync(root).filter((n) => SENT_RE.test(n)) : [];
+}
+
 /** True when plain message folders remain (a conversion that did not finish). */
 function hasPlain(dataDir) {
-  return plainMessages(dataDir).length > 0;
+  return plainMessages(dataDir).length > 0 || plainSent(dataDir).length > 0;
 }
 
 /**
@@ -898,6 +1025,17 @@ async function encryptStore(dataDir, blobs, onProgress = () => {}) {
     }
   }
   if (Object.keys(burnedNow).length) blobs.put("_burned", Buffer.from(JSON.stringify(burnedNow)));
+  // The sent box (spec 16): each sent message sealed, then its plain folder removed.
+  for (const id of plainSent(dataDir)) {
+    const dir = path.join(dataDir, "sent", id);
+    const entries = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (SENT_NAME_RE.test(f) && fs.statSync(path.join(dir, f)).isFile()) entries.push([`_sent/${id}/${f}`, fs.readFileSync(path.join(dir, f))]);
+    }
+    blobs.putMany(entries);
+    for (const [, buf] of entries) buf.fill(0);
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
   const pending = readJson(path.join(dataDir, "pending-acks.json"));
   if (Array.isArray(pending) && pending.length) blobs.put("_pending", Buffer.from(JSON.stringify(pending)));
   fs.rmSync(path.join(dataDir, "pending-acks.json"), { force: true });
@@ -974,6 +1112,28 @@ async function decryptStore(dataDir, blobs, onProgress = () => {}) {
       return null;
     }
   };
+  // The sent box (spec 16): each sent message written to a hidden folder, then renamed into place.
+  const sentGroups = new Map();
+  for (const k of blobs.keys()) {
+    const m = k.match(/^_sent\/([a-z2-7]{16})\/(.+)$/);
+    if (!m || !SENT_NAME_RE.test(m[2])) continue;
+    if (!sentGroups.has(m[1])) sentGroups.set(m[1], []);
+    sentGroups.get(m[1]).push([k, m[2]]);
+  }
+  for (const [id, rels] of sentGroups) {
+    const final = path.join(dataDir, "sent", id);
+    if (!fs.existsSync(final)) {
+      const tmp = path.join(dataDir, "sent", `.${id}.plain`);
+      await fsp.rm(tmp, { recursive: true, force: true });
+      await fsp.mkdir(tmp, { recursive: true, mode: 0o700 });
+      for (const [rel, name] of rels) {
+        const buf = blobs.get(rel);
+        if (buf) await fsp.writeFile(path.join(tmp, name), buf, { mode: 0o600 });
+      }
+      await fsp.rename(tmp, final);
+    }
+    blobs.delMany(rels.map(([rel]) => rel));
+  }
   for (const [ib, ids] of Object.entries(read("_burned") || {})) {
     if (!INBOX_RE.test(ib)) continue;
     for (const id of ids) if (MSG_RE.test(id)) await marker(ib, id, "burned\n");
@@ -987,7 +1147,7 @@ async function decryptStore(dataDir, blobs, onProgress = () => {}) {
 
 /** Deletes every stored message, plain or sealed (spec 07, switching to no trace). */
 async function wipeStore(dataDir) {
-  for (const d of ["inbox", "staging", "outgoing"]) await fsp.rm(path.join(dataDir, d), { recursive: true, force: true });
+  for (const d of ["inbox", "staging", "outgoing", "sent", "uploads"]) await fsp.rm(path.join(dataDir, d), { recursive: true, force: true });
   await fsp.rm(path.join(dataDir, "pending-acks.json"), { force: true });
 }
 
@@ -1002,4 +1162,5 @@ module.exports = {
   safeName,
   MSG_RE,
   INBOX_RE,
+  SENT_RE,
 };

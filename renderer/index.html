@@ -23,6 +23,7 @@
         </span>
         <span id="tor-mark" class="tor-mark" hidden role="img" aria-label="Tor"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="onion" d="M12 3c-.4 1.6-1.6 2.6-3 3.6C6.6 8.3 5 10.2 5 13.4 5 17.6 8.1 21 12 21s7-3.4 7-7.6c0-3.2-1.6-5.1-4-6.8-1.4-1-2.6-2-3-3.6Z" /><path class="onion" d="M12 7.5c-1.6 1.4-3.6 3-3.6 6 0 2.6 1.6 4.6 3.6 4.6s3.6-2 3.6-4.6c0-3-2-4.6-3.6-6Z" /><path class="onion" d="M12 11c-.7.8-1.3 1.6-1.3 2.6 0 1.2.6 2 1.3 2s1.3-.8 1.3-2c0-1-.6-1.8-1.3-2.6Z" /><path class="cross" d="M4 4l16 16" /></svg></span>
         <span id="status" class="status" role="status" aria-live="polite"></span>
+        <button id="compose-btn" type="button" title="Write a new message (Cmd+N)">New message</button>
         <button id="check" class="primary" type="button">Check for messages</button>
         <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" /><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.7 7.7 0 0 0-2.6-1.5L14 2.4h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.4l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4.9 2-3.4-2-1.6Z" /></svg>
@@ -261,6 +262,9 @@
         <nav class="switcher" aria-label="Inboxes">
           <ul id="inbox-rows"></ul>
           <button id="add-inbox" type="button" class="link add">+ Add inbox</button>
+          <ul class="sent-rows">
+            <li><button id="sent-row" type="button" class="inbox-row" aria-current="false"><span class="inbox-name">Sent</span></button></li>
+          </ul>
         </nav>
         <div class="tools">
           <input id="search" type="search" placeholder="Search messages" aria-label="Search messages" autocomplete="off" spellcheck="false" />
@@ -272,8 +276,16 @@
             <button type="button" role="tab" data-f="all">All</button>
           </div>
         </div>
+        <div id="sent-tools" class="tools" hidden>
+          <div class="row tight">
+            <button id="sent-check" type="button" class="primary">Check for replies</button>
+            <button id="sent-import" type="button">Import receipt</button>
+          </div>
+          <p id="sent-locked" class="hint" hidden>Your receipt words are behind your passphrase. <button id="sent-unlock" type="button" class="link small">Enter it</button> to check for replies.</p>
+        </div>
         <div class="sidebar-head"><span id="count">Messages</span></div>
         <ul id="list" class="list" aria-label="Messages" aria-multiselectable="true"></ul>
+        <ul id="sent-list" class="list" aria-label="Sent messages" hidden></ul>
         <div id="empty" class="empty" hidden>
           <div class="orbit small" aria-hidden="true">
             <span class="planet"></span><span class="ring"></span>
@@ -347,6 +359,51 @@
               <button id="send" class="primary" type="submit">Send reply</button>
             </div>
           </form>
+        </article>
+
+        <article id="sent-detail" class="message" hidden>
+          <header class="msg-head">
+            <div class="avatar" id="sent-avatar" aria-hidden="true"></div>
+            <div class="grow">
+              <h2 id="sent-to"></h2>
+              <p id="sent-meta" class="meta"></p>
+            </div>
+            <div class="msg-actions">
+              <button id="sent-check-one" type="button">Check for a reply</button>
+              <button id="sent-remove" type="button" class="danger">Remove</button>
+            </div>
+          </header>
+          <div id="sent-status" class="card status-card">
+            <p id="sent-status-text" class="status-line"></p>
+            <p id="sent-status-detail" class="hint"></p>
+            <p id="sent-memory-note" class="hint warn-text" hidden>No-trace mode: the receipt words of this message are kept in memory only, and are lost when the app quits or restarts. Write them down if you want to check it later.</p>
+            <p id="sent-bad-reply" class="hint warn-text" hidden>A reply was found but its signature did not verify, so it was not opened. Someone other than the owner may have written it.</p>
+            <p id="sent-check-error" class="hint warn-text" hidden></p>
+            <div id="sent-pending" class="row" hidden>
+              <button id="sent-resume" type="button" class="primary">Finish sending</button>
+              <button id="sent-discard" type="button">Stop it</button>
+            </div>
+          </div>
+
+          <ol class="thread" id="sent-thread"></ol>
+
+          <section id="sent-words" class="card" hidden>
+            <h3>Receipt words</h3>
+            <p class="hint">Ten words that let you check later whether your message arrived and read the answer. Anyone who has them can read the answer too, so keep them to yourself.</p>
+            <div id="sent-words-hidden" class="row">
+              <button id="sent-reveal" type="button">Show receipt words</button>
+              <span id="sent-words-note" class="hint"></span>
+            </div>
+            <div id="sent-words-shown" hidden>
+              <p id="sent-words-text" class="words"></p>
+              <div class="row">
+                <button id="sent-words-copy" type="button">Copy</button>
+                <button id="sent-words-hide" type="button" class="link">Hide</button>
+                <span class="grow"></span>
+                <span id="sent-words-timer" class="hint"></span>
+              </div>
+            </div>
+          </section>
         </article>
       </section>
     </main>
@@ -422,6 +479,135 @@
           <div class="row">
             <button id="lookup-save" type="button" class="primary">Save as contact</button>
             <button id="lookup-inspect" type="button">Inspect descriptor</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+
+    <!-- Compose (spec 15) -->
+    <main id="view-compose" class="view tool" hidden>
+      <div class="tool-col compose-col">
+        <button id="compose-back" class="back link" type="button">&#8592; Back</button>
+
+        <div id="compose-form-box">
+          <h2>New message</h2>
+          <p class="lead">Your message is sealed on this computer before it leaves. Only the owner of the drop can open it: not the website, not the host, not us.</p>
+
+          <div id="compose-notrace" class="card warn" hidden role="note">
+            <h3>No-trace mode is on</h3>
+            <p>You can still send. Your receipt words will be kept in memory only, and are lost when the app quits or restarts. They are shown once after sending: write them down then if you want to check for an answer later.</p>
+          </div>
+
+          <form id="compose-to-form" novalidate>
+            <label class="field-label" for="compose-to">To</label>
+            <div class="lookup-row">
+              <input id="compose-to" type="text" spellcheck="false" autocomplete="off" placeholder="tips@example.com, or a saved contact's name" />
+              <button id="compose-to-go" type="submit">Check address</button>
+            </div>
+            <ul id="compose-suggest" class="suggest-list" hidden></ul>
+          </form>
+          <p id="compose-to-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span>Checking the address...</span></p>
+          <div id="compose-to-error" class="card bad" hidden role="alert">
+            <h3 id="compose-to-error-title"></h3>
+            <p id="compose-to-error-detail"></p>
+          </div>
+          <div id="compose-changed" class="card bad" hidden role="alert">
+            <h3>The key for this address changed since you saved it.</h3>
+            <p>This happens when the owner sets up a new key, or when someone is pretending to be them. Nothing will be sent until you know which.</p>
+            <div class="row">
+              <button id="compose-changed-cancel" type="button" class="primary">Do not send</button>
+              <button id="compose-changed-compare" type="button">Compare the keys</button>
+            </div>
+          </div>
+          <div id="compose-owner" class="card owner-card" hidden>
+            <div id="compose-chart" class="chart-box small" aria-hidden="true"></div>
+            <div class="grow">
+              <p class="hint">Owner of this drop</p>
+              <p id="compose-owner-name" class="owner-name"></p>
+              <p class="fp-small" id="compose-fp"></p>
+              <p id="compose-owner-check" class="ok-line"></p>
+            </div>
+          </div>
+
+          <form id="compose-form" novalidate>
+            <label class="field-label" for="compose-from">Your contact details (optional)</label>
+            <input id="compose-from" type="text" autocomplete="off" maxlength="2000" placeholder="An email, a phone number or a name" />
+            <p class="hint">Only the owner can read them. Leave this empty to stay anonymous.</p>
+
+            <label class="field-label" for="compose-text">Message</label>
+            <textarea id="compose-text" rows="7"></textarea>
+            <ul id="compose-files" class="chips"></ul>
+            <div class="row">
+              <button id="compose-attach" type="button">Attach files</button>
+              <span class="grow"></span>
+            </div>
+            <div id="compose-size" class="size-meter" hidden>
+              <div class="bar-track"><i id="compose-size-bar"></i></div>
+              <p id="compose-size-text" class="hint"></p>
+            </div>
+
+            <details id="compose-more">
+              <summary>More options</summary>
+              <p id="compose-choose-note" class="hint warn-text" hidden>This drop takes more than one kind of message. Choose one below.</p>
+              <div id="compose-type-row">
+                <label class="field-label" for="compose-type">Kind of message</label>
+                <select id="compose-type" class="narrow-select"></select>
+              </div>
+              <div id="compose-profile-row">
+                <label class="field-label" for="compose-profile">How the drop keeps it</label>
+                <select id="compose-profile" class="narrow-select"></select>
+              </div>
+              <p id="compose-more-empty" class="hint">Nothing to choose for this drop.</p>
+            </details>
+
+            <div id="compose-plan" class="card soft" hidden>
+              <h3>Before you send</h3>
+              <ul class="plan" id="compose-plan-list"></ul>
+            </div>
+
+            <div class="row compose-actions">
+              <button id="compose-send" class="primary" type="submit">Send</button>
+              <button id="compose-seal" type="button">Seal to a file instead</button>
+              <span class="grow"></span>
+              <span id="compose-busy" class="lock-busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><span id="compose-busy-text">Sending...</span></span>
+            </div>
+            <div id="compose-error" class="card bad" hidden role="alert">
+              <h3 id="compose-error-title"></h3>
+              <p id="compose-error-detail"></p>
+            </div>
+          </form>
+        </div>
+
+        <div id="compose-done" hidden>
+          <h2 id="compose-done-title">Sent</h2>
+          <p id="compose-done-text" class="lead"></p>
+          <p id="compose-done-committed" class="hint" hidden></p>
+          <p id="compose-done-partial" class="hint warn-text" hidden></p>
+          <div id="compose-done-vault" class="card ok" hidden>
+            <h3>Your receipt words are kept safely</h3>
+            <p>Ten words that let you check later whether your message arrived and read the answer. They are kept in Sent, behind your passphrase, so you do not have to copy them. The app checks for an answer on its own.</p>
+          </div>
+          <div id="compose-done-memory" class="card warn" hidden>
+            <h3>Write down your receipt words now</h3>
+            <p id="compose-done-memory-text">No-trace mode is on, so your ten receipt words are kept in memory only. They are lost when the app quits or restarts. With them, you can check later whether your message arrived and read the answer, from this app or from the drop's web page.</p>
+            <div id="compose-words-hidden" class="row">
+              <button id="compose-words-show" type="button" class="primary">Show the words to write them down</button>
+            </div>
+            <div id="compose-words-shown" hidden>
+              <p id="compose-words-text" class="words"></p>
+              <div class="row">
+                <button id="compose-words-copy" type="button">Copy</button>
+                <span class="hint">A copy is cleared from the clipboard after 60 seconds.</span>
+              </div>
+            </div>
+          </div>
+          <div id="compose-done-none" class="card soft" hidden>
+            <p>This drop gives no receipt words, so no answer can come back to you through it.</p>
+          </div>
+          <div class="row">
+            <button id="compose-open-sent" type="button" class="primary">Open Sent</button>
+            <button id="compose-another" type="button">Write another message</button>
           </div>
         </div>
       </div>
@@ -672,6 +858,10 @@
             <option value="60">60 minutes idle</option>
           </select>
           <p class="hint">The app also locks when the Mac sleeps or its screen locks, and with Lock Now in the Nightside menu (Cmd+L).</p>
+
+          <h3 class="sub">Sent messages</h3>
+          <label class="check"><input id="priv-keep-copy" type="checkbox" /> Keep a copy of what I send</label>
+          <p class="hint">Your messages and files are kept in Sent, so an answer reads like a conversation. Turn this off to keep only who you wrote to and when. Receipt words are kept either way.</p>
           <div class="save-bar">
             <p id="priv-error" class="error inline" hidden></p>
             <span id="priv-note" class="saved-note" role="status" aria-live="polite"></span>

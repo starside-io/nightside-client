@@ -25,6 +25,15 @@ Messages can be starred, marked done and archived (S, D and E), selected in bulk
 Cmd-click and Shift-click, and searched offline (Cmd+F). Archiving and the other states
 never change the drop.
 
+**New message** (Cmd+N) writes to anyone's drop: type an address or a saved contact, see who
+owns it and whether that is verified, write, attach files, and read what will happen before
+Send (to whom, through Tor or directly, whether receipt words come back). "Seal to a file
+instead" saves the sealed message for a USB stick or an email. **Sent** lists what was sent,
+with its status, and shows the owner's answer as a conversation. The ten receipt words of each
+message are kept in the vault behind your passphrase (in memory only in no-trace mode), shown
+only after Touch ID or the passphrase, and used by the app itself to check for answers. Import
+receipt follows a message sent from somewhere else, such as a drop's web page.
+
 Attached files are typed from their bytes, not their names. Programs, scripts, archives
 and files whose name does not match their contents are flagged and never opened by the
 app; images and PDFs open in Preview, plain text inside the app. Every stored file gets
@@ -43,7 +52,8 @@ the app, and the file never holds a secret. Version 2 looks like this:
     "storage": "disk",
     "lock": { "touchId": false, "idleMinutes": 0 },
     "tor": { "proxy": "", "always": false },
-    "doh": ""
+    "doh": "",
+    "sent": { "keepCopy": true }
   },
   "inboxes": [
     {
@@ -109,6 +119,12 @@ for anyone who later gets the key file.
 - `staging/<inbox-id>/`: where `nightside inbox` writes; complete messages are moved to
   `inbox/` after each run, leaving a `stored` marker so the command line does not fetch
   them again, and an interrupted download stays here to be resumed
+
+- `sent/<sent-id>/`: one folder per sent message: `record.json` (recipient, date, status, and
+  the text when "Keep a copy of what I send" is on), `file-n` (kept copies of attached files)
+  and `reply-part-n` (files of the owner's answer). Receipt words are never here: only in
+  `vault.bin`.
+- `uploads/`: large messages waiting to be resumed (sealed bytes only)
 
 The search index lives in memory only.
 

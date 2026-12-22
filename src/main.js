@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFile, execFileSync } = require("node:child_process");
-const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard, Menu, powerMonitor, systemPreferences, safeStorage, nativeImage } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog, session, clipboard, Menu, powerMonitor, systemPreferences, safeStorage, nativeImage, Notification } = require("electron");
 const config = require("./config");
 const { createDiskStore, createBlobStore, encryptStore, decryptStore, wipeStore, hasPlain } = require("./store");
 const { openSealed, openMemory, hasSealed } = require("./sealed");
@@ -23,6 +23,9 @@ const doh = require("./doh");
 const { createContacts, keyAddressFingerprint } = require("./contacts");
 const { checkHealth } = require("./health");
 const inspector = require("./inspect");
+const compose = require("./compose");
+const { createSentBox } = require("./sent");
+const safety = require("./safety");
 const printMark = require("../renderer/printmark");
 
 app.setName("Nightside Client");
@@ -78,6 +81,12 @@ const router = createRouter();
 const contacts = createContacts({ vault, sessionOnly: mode === "memory" });
 // Inspector sources (spec 14): token -> { path } or { bytes } or { keyFile }, session memory only.
 const sources = new Map();
+// Sent box (spec 16): records in the store, receipt words in the vault (or in
+// memory only, in no-trace mode).
+const sentBox = createSentBox({ store: () => store, vault, sessionOnly: mode === "memory" });
+// Lookups made in the composer (spec 15): token -> verified result, session memory only.
+const composeLookups = new Map();
+let lastAutoReceipts = 0;
 // Last check per inbox and the last health result (spec 13), session memory only.
 const lastChecks = new Map();
 const healthTrouble = new Map();
@@ -216,6 +225,9 @@ async function lock() {
   if (locked || !isProtected() || converting) return false;
   locked = true;
   sources.clear();
+  composeLookups.clear();
+  // Locking ends a no-trace session (spec 07), and its receipt words with it.
+  if (mode === "memory") sentBox.clearMemory();
   app.setBadgeCount(0);
   updateMenu();
   if (win && !win.isDestroyed()) win.webContents.reload();
@@ -270,6 +282,7 @@ function privacyState() {
     vault: vault.exists(),
     lock: cfg.app.lock,
     touchIdAvailable: touchIdAvailable(),
+    biometric: biometricOk,
     touchIdReady: Boolean(cfg.app.lock.touchId && touchIdAvailable() && vault.exists() && vault.hasKeychain()),
     needsRam: mode !== "disk",
     ramdisk: Boolean(ram),
@@ -291,7 +304,7 @@ function updateMenu() {
   const item = m && m.getMenuItemById("lock-now");
   if (item) item.enabled = isProtected() && !locked;
   const open = !locked && Boolean(store);
-  for (const id of ["lookup", "contacts", "inspect-file", "tor"]) {
+  for (const id of ["lookup", "contacts", "inspect-file", "tor", "compose", "sent"]) {
     const it = m && m.getMenuItemById(id);
     if (it) it.enabled = open;
   }
@@ -340,7 +353,12 @@ function buildMenu() {
       { role: "viewMenu" },
       {
         label: "Message",
-        submenu: [{ id: "inspect-message", label: "Inspect Message", accelerator: "CmdOrCtrl+I", click: sendMenu("inspect-message") }],
+        submenu: [
+          { id: "compose", label: "New Message", accelerator: "CmdOrCtrl+N", click: sendMenu("compose") },
+          { id: "sent", label: "Sent Messages", accelerator: "CmdOrCtrl+Shift+S", click: sendMenu("sent") },
+          { type: "separator" },
+          { id: "inspect-message", label: "Inspect Message", accelerator: "CmdOrCtrl+I", click: sendMenu("inspect-message") },
+        ],
       },
       {
         label: "Tools",
@@ -781,6 +799,730 @@ async function shareInfo(ib) {
   }
   if (out.host) out.keyAddress = `ns1:${key.fingerprint}@${out.host.toLowerCase()}`;
   return out;
+}
+
+// ---------- sending (specs 15, 16, 17) ----------
+
+const SEND_BUSY = "sent"; // the busy key of sending and receipt checks
+
+/** A command line error about sending, in plain words, with what to do next. */
+function sendError(raw) {
+  const r = String(raw || "");
+  if (/\b403\b|forbidden/i.test(r)) {
+    return { title: "This drop only takes messages from its own web page.", detail: "Open the drop's web page in a browser and write to it there.", raw: r };
+  }
+  if (/fingerprint/i.test(r) && /differ|does not match|not the|mismatch|expected/i.test(r)) {
+    return {
+      title: "The drop's key is not the one you expected, so nothing was sent.",
+      detail: "Someone may be pretending to be the owner, or the owner set up a new key. Check with them another way before you write.",
+      raw: r,
+    };
+  }
+  if (/several types|pass --type/i.test(r)) return { title: "Choose what kind of message this is.", detail: "Open More options and pick one.", raw: r };
+  if (/several profiles|pass --profile/i.test(r)) return { title: "Choose how the drop should keep this message.", detail: "Open More options and pick one.", raw: r };
+  if (/larger than|too large|limits\.message|exceeds/i.test(r)) return { title: "This message is too large for this drop.", detail: "Remove a file or send it in several messages.", raw: r };
+  if (/upload is pending|pending upload/i.test(r)) return { title: "An earlier message to this drop is still waiting to be sent.", detail: "Open Sent and resume it, or stop it, then send this one.", raw: r };
+  return cli.friendly(r);
+}
+
+/** The sent record as the window sees it: everything but the words, which are never in it. */
+function publicSent(rec) {
+  if (!rec) return null;
+  const has = sentBox.hasWords(rec.id);
+  const stop = compose.stopReason(rec);
+  return {
+    ...rec,
+    words: rec.receipts ? (has === true ? "here" : has === null ? "locked" : "lost") : "none",
+    expired: stop === "expired",
+  };
+}
+
+/** The ten words are kept for this record; tells where. */
+function keepWordsFor(rec, words) {
+  if (!words) return "none";
+  rec.receipts = true;
+  rec.wordsWhere = sentBox.keepWords(rec.id, words);
+  return rec.wordsWhere;
+}
+
+/** Whether a looked-up address matches a saved contact, without marking it used. */
+function pinFor(lk) {
+  let m = contacts.check(lk.input, lk.fingerprint);
+  if (m.status === "none") m = contacts.check(lk.address, lk.fingerprint);
+  return m;
+}
+
+/** The longest time a profile that takes replies keeps a message: how long receipts can be asked. */
+function receiptTtl(lk, profile) {
+  const ps = (lk.profiles || []).filter((p) => p.replies && (!profile || p.name === profile));
+  return ps.reduce((n, p) => Math.max(n, p.ttl || 0), 0) || null;
+}
+
+/**
+ * Checks what a send needs before anything is sealed: the lookup, the type
+ * and profile, the pin of a saved contact, the vault for the words, and the
+ * files. Returns { ok: true, plan } or a failure for the window.
+ */
+function planSend(input) {
+  const i = input || {};
+  const lk = composeLookups.get(String(i.token || ""));
+  if (!lk) return fail("Check the address again.", "The app looks the address up again before sending.");
+  const accepts = lk.accepts || [];
+  const profiles = (lk.profiles || []).map((p) => p.name);
+  const type = accepts.length === 1 ? "" : String(i.type || "");
+  const profile = profiles.length === 1 ? "" : String(i.profile || "");
+  if (accepts.length > 1 && !accepts.includes(type)) return { ...fail("Choose what kind of message this is.", "This drop takes more than one kind. Pick one under More options."), choose: "type" };
+  if (profiles.length > 1 && !profiles.includes(profile)) return { ...fail("Choose how the drop should keep this message.", "This drop offers more than one way. Pick one under More options."), choose: "profile" };
+  const chosen = profile || profiles[0] || "";
+  const givesWords = Boolean((lk.profiles || []).find((p) => p.name === chosen && p.replies));
+  // The contacts are compared before sending (spec 11): a closed vault is opened first.
+  if (vault.exists() && !vault.isUnlocked()) return { ok: false, needVault: "unlock", givesWords };
+  if (givesWords) {
+    const need = sentBox.vaultNeed();
+    if (need) return { ok: false, needVault: need, givesWords };
+  }
+  const m = pinFor(lk);
+  if (m.status === "changed") {
+    return fail(
+      `The key for ${m.contact.name} changed since you saved it, so nothing was sent.`,
+      "This happens when the owner sets up a new key, or when someone is pretending to be them. Look the address up to compare the keys before you write.",
+    );
+  }
+  // The fingerprint is always passed: the saved pin, else the one just looked up (decision 1).
+  const fingerprint = m.status === "match" ? m.contact.fingerprint : lk.fingerprint;
+  const files = [];
+  for (const t of Array.isArray(i.files) ? i.files : []) {
+    const p = picked.get(String(t));
+    const st = p ? fs.statSync(p, { throwIfNoEntry: false }) : null;
+    if (!st || !st.isFile()) return fail("A file you attached is no longer there.", "Remove it and attach it again.");
+    files.push({ path: p, name: path.basename(p), size: st.size });
+  }
+  const text = String(i.text || "");
+  if (!text.trim() && !files.length) return fail("The message is empty.", "Write something or attach a file.");
+  const total = Buffer.byteLength(text) + files.reduce((n, f) => n + f.size, 0);
+  if (lk.limits && lk.limits.message && total > lk.limits.message) return fail("This message is too large for this drop.", "Remove a file or send it in several messages.");
+  return {
+    ok: true,
+    plan: { lk, type, profile, chosen, givesWords, fingerprint, contact: m.status === "match" ? m.contact : null, files, text, from: String(i.from || "").slice(0, 2000), total },
+  };
+}
+
+/** A new sent record from a plan (the kept copy follows "Keep a copy of what I send"). */
+function newRecord(plan, kind, extra) {
+  const keep = cfg.app.sent.keepCopy !== false;
+  const sentAt = new Date().toISOString();
+  const ttl = receiptTtl(plan.lk, plan.chosen);
+  return {
+    id: sentBox.newId(),
+    kind,
+    to: plan.lk.address,
+    toName: plan.contact ? plan.contact.name : "",
+    contactId: plan.contact ? plan.contact.id : "",
+    fingerprint: plan.fingerprint,
+    type: plan.type || (plan.lk.accepts || [])[0] || "",
+    profile: plan.chosen,
+    keptCopy: keep,
+    text: keep ? plan.text : null,
+    firstLine: keep ? compose.firstLine(plan.text) || (plan.files[0] ? plan.files[0].name : "") : "",
+    from: keep ? plan.from : "",
+    files: plan.files.map((f, n) => ({ name: f.name, size: f.size, kept: keep ? `file-${n + 1}` : null })),
+    sentAt,
+    expiresAt: compose.expiry(sentAt, ttl),
+    receipts: false,
+    wordsWhere: "none",
+    status: "sent",
+    envelopeId: null,
+    committed: "",
+    pendingId: null,
+    tor: false,
+    lastCheckAt: null,
+    lastCheckError: "",
+    reply: null,
+    badReply: false,
+    badReplySeen: false,
+    ...extra,
+  };
+}
+
+/** Writes the record and the kept copies of its files into the store. */
+function saveRecord(rec, plan) {
+  if (rec.keptCopy) {
+    plan.files.forEach((f, n) => {
+      try {
+        store.sentPut(rec.id, `file-${n + 1}`, fs.readFileSync(f.path));
+      } catch {
+        rec.files[n].kept = null;
+      }
+    });
+  }
+  sentBox.put(rec);
+}
+
+function notifySent() {
+  if (win && !win.isDestroyed()) win.webContents.send("sent:changed");
+}
+
+/**
+ * Asks the drop about sent messages (spec 17): 'nightside receipt' with the
+ * words on standard input, never as arguments, through the route the message
+ * was sent with. A verified reply is stored with the message. Returns
+ * { ok, checked, replies, skipped }.
+ */
+async function checkReceipts(ids, auto) {
+  if (busyInboxes.has(SEND_BUSY)) return { ok: false, busy: true, error: { title: "Already checking.", detail: "", raw: "" } };
+  if (mode !== "disk" && !ram) return noRamError();
+  const all = sentBox.list();
+  const want = ids ? all.filter((r) => ids.includes(r.id)) : all;
+  const todo = want.filter((r) => !compose.stopReason(r) && sentBox.words(r.id));
+  if (!todo.length) return { ok: true, checked: 0, replies: 0, skipped: want.length };
+  const routed = await routing();
+  if (routed.error) return routed.error;
+  busyInboxes.add(SEND_BUSY, "receipt");
+  let replies = 0;
+  let checked = 0;
+  let lastError = null;
+  try {
+    for (const rec of todo) {
+      if (isClosed()) break;
+      // Asked the way it was sent (decision 2 of 09): a message sent through
+      // Tor is never asked about directly.
+      if (rec.tor && !routed.route.tor) {
+        rec.lastCheckError = "Sent through Tor, so it is only checked through Tor. Turn Tor on to check it.";
+        sentBox.put(rec);
+        continue;
+      }
+      const words = sentBox.words(rec.id);
+      const scratch = await store.sentScratch();
+      try {
+        const a = await compose.askReceipt({
+          run: cli.run,
+          at: rec.to,
+          fingerprint: rec.fingerprint,
+          words,
+          outDir: scratch.dir,
+          route: cli.routeArgs(routed.app, { via: "auto" }),
+          test: cli.testArgs(rec.to, routed.app),
+          errorLine: cli.errorLine,
+        });
+        checked++;
+        rec.lastCheckAt = new Date().toISOString();
+        if (!a.ok) {
+          if (a.badReply) {
+            if (!rec.badReply) rec.badReplySeen = false;
+            rec.badReply = true;
+            rec.lastCheckError = "";
+          } else {
+            const f = sendError(a.error);
+            rec.lastCheckError = f.title;
+            lastError = f;
+          }
+          reportRoute(routed.route, { ok: false, error: cli.friendly(a.error) });
+        } else {
+          rec.lastCheckError = "";
+          if (a.status === "held" || a.status === "acknowledged") rec.status = a.status;
+          else if (a.status === "nothing known" && rec.status !== "held" && rec.status !== "acknowledged") rec.status = "unknown";
+          if (a.reply) {
+            rec.reply = await takeReply(rec, scratch.dir, a.reply);
+            rec.status = "replied";
+            replies++;
+          }
+          reportRoute(routed.route, { ok: true });
+        }
+        sentBox.put(rec);
+      } finally {
+        await scratch.cleanup();
+      }
+    }
+  } finally {
+    busyInboxes.delete(SEND_BUSY);
+  }
+  if (replies && auto && Notification.isSupported()) {
+    // Content stays out of the notification (spec 06, decision 2).
+    new Notification({ title: "Nightside", body: replies === 1 ? "A reply arrived. Open Sent to read it." : `${replies} replies arrived. Open Sent to read them.` }).show();
+  }
+  if (checked || replies) notifySent();
+  return { ok: true, checked, replies, skipped: want.length - todo.length, error: lastError };
+}
+
+/** Moves the parts of a verified reply from the scratch folder into the store. */
+async function takeReply(rec, dir, reply) {
+  const out = { receivedAt: new Date().toISOString(), text: "", files: [] };
+  for (const part of reply.parts) {
+    const file = path.join(dir, `part-${part.index}`);
+    let buf;
+    try {
+      buf = fs.readFileSync(file);
+    } catch {
+      continue;
+    }
+    if (part.index === reply.body || (reply.body == null && part.kind === "text" && !out.text)) {
+      out.text = buf.toString("utf8");
+      continue;
+    }
+    const info = safety.inspectFile(file, part.name || `file-${part.index}`);
+    store.sentPut(rec.id, `reply-part-${part.index}`, buf);
+    buf.fill(0);
+    out.files.push({ part: part.index, name: String(part.name || `File ${part.index}`).slice(0, 200), size: part.size, kind: info.kind, label: info.label, risky: info.risky, reason: info.reason });
+  }
+  return out;
+}
+
+/** Runs 'nightside send --pending' (spec 15): the ids of sends waiting in the state folder. */
+async function pendingUploads() {
+  let dir;
+  try {
+    dir = store.uploadsDir();
+  } catch {
+    return null;
+  }
+  const r = await cli.run(["send", "--pending", "--state-dir", dir], { timeoutMs: 20000 });
+  if (r.code !== 0) return null;
+  return new Set([...r.stdout.matchAll(/^(\S+)/gm)].map((m) => m[1]));
+}
+
+// The words a Copy put on the clipboard, cleared after 60 seconds (spec 16).
+let secretOnClipboard = null;
+function copySecret(text) {
+  const t = String(text || "");
+  clipboard.writeText(t);
+  secretOnClipboard = t;
+  setTimeout(() => {
+    if (secretOnClipboard === t && clipboard.readText() === t) clipboard.clear();
+    if (secretOnClipboard === t) secretOnClipboard = null;
+  }, 60000);
+}
+function clearSecretClipboard() {
+  if (secretOnClipboard && clipboard.readText() === secretOnClipboard) clipboard.clear();
+  secretOnClipboard = null;
+}
+
+function registerSendingIpc() {
+  // A lookup for the composer (specs 10 and 15): the result is kept here under
+  // a token, so the send uses exactly what the person saw.
+  ipcMain.handle(
+    "compose:lookup",
+    open(
+      safe(async (_e, address) => {
+        const r = await doLookup(String(address || "").slice(0, 600), "");
+        if (!r.ok) return r;
+        r.contact = contactMatch(r);
+        const token = crypto.randomUUID();
+        composeLookups.set(token, { ...r });
+        if (composeLookups.size > 20) composeLookups.delete(composeLookups.keys().next().value);
+        return { ...r, composeToken: token, tor: torOn(cfg.app), noTrace: mode === "memory" };
+      }),
+    ),
+  );
+
+  ipcMain.handle("compose:pickFiles", async () => {
+    const r = await dialog.showOpenDialog(win, { title: "Attach files", properties: ["openFile", "multiSelections"] });
+    if (r.canceled) return [];
+    return r.filePaths.map((p) => {
+      const token = crypto.randomUUID();
+      picked.set(token, p);
+      const st = fs.statSync(p, { throwIfNoEntry: false });
+      return { token, name: path.basename(p), size: st ? st.size : 0 };
+    });
+  });
+
+  // Sets the passphrase that keeps receipt words (the first send that gives
+  // them, spec 16), or opens the vault.
+  ipcMain.handle(
+    "sent:vault",
+    open(
+      safe(async (_e, input) => {
+        const i = input || {};
+        if (!vault.exists()) {
+          if (mode === "memory") return fail("In no-trace mode nothing is saved, so no passphrase is needed.");
+          const p = String(i.passphrase || "");
+          if (p.length < MIN_PASSPHRASE) return fail(`Use a passphrase of at least ${MIN_PASSPHRASE} characters.`, "A few ordinary words in a row are easy to remember and hard to guess.");
+          if (p !== String(i.confirm || "")) return fail("The two passphrases are not the same.", "Type the same passphrase in both fields.");
+          await vault.create(p);
+          return { ok: true, state: publicState() };
+        }
+        if (!vault.isUnlocked()) {
+          const bad = await tryPassphrase(() => vault.unlock(String(i.passphrase || "")));
+          if (bad) return bad;
+        }
+        return { ok: true, state: publicState() };
+      }),
+    ),
+  );
+
+  ipcMain.handle(
+    "compose:send",
+    open(
+      safe(async (_e, input) => {
+        const p = planSend(input);
+        if (!p.ok) return p;
+        const plan = p.plan;
+        if (mode !== "disk" && !ram) return noRamError();
+        if (busyInboxes.has(SEND_BUSY)) return fail("The app is busy sending or checking.", "Wait for it to finish, then send again.");
+        const routed = await routing();
+        if (routed.error) return routed.error;
+        busyInboxes.add(SEND_BUSY, "send");
+        let r;
+        try {
+          const args = compose.sendArgs({
+            to: plan.lk.address,
+            fingerprint: plan.fingerprint,
+            type: plan.type,
+            profile: plan.profile,
+            from: plan.from,
+            files: plan.files.map((f) => f.path),
+            stateDir: store.uploadsDir(),
+            route: cli.routeArgs(routed.app, { via: "auto" }),
+            test: cli.testArgs(plan.lk.address, routed.app),
+          });
+          // The message goes on standard input: it is never written to a file.
+          r = await cli.run(args, { stdin: plan.text, timeoutMs: 30 * 60 * 1000 });
+        } finally {
+          busyInboxes.delete(SEND_BUSY);
+        }
+        // The words leave the command line's output here, before anything reads it.
+        const t = compose.takeWords(r.stderr);
+        r.stderr = "";
+        const envelopeId = (r.stdout.trim().split("\n").pop() || "").match(/^[a-z2-7]{52}$/) ? r.stdout.trim().split("\n").pop() : null;
+        const pid = r.code !== 0 ? compose.pendingId(t.clean) : null;
+        const committed = compose.committedLine(t.clean);
+        if (r.code !== 0 && !t.words && !pid && !envelopeId) {
+          const raw = r.timedOut ? `gave up after ${30 * 60} seconds without an answer` : cli.errorLine(t.clean);
+          const err = sendError(raw);
+          reportRoute(routed.route, { ok: false, error: err });
+          return { ok: false, error: err };
+        }
+        reportRoute(routed.route, { ok: true });
+        const rec = newRecord(plan, "sent", {
+          envelopeId: envelopeId || pid,
+          committed: committed ? committed.line : "",
+          pendingId: pid,
+          status: pid ? "pending" : "sent",
+          tor: Boolean(routed.route && routed.route.tor),
+        });
+        const where = keepWordsFor(rec, t.words);
+        saveRecord(rec, plan);
+        if (plan.contact) contacts.touch(plan.contact.id);
+        const partial = r.code !== 0 && !pid ? sendError(cli.errorLine(t.clean)) : null;
+        notifySent();
+        return {
+          ok: true,
+          sent: publicSent(rec),
+          wordsWhere: where,
+          // Shown once right after sending, only when they are kept in memory
+          // (no-trace mode, or a vault that closed meanwhile): owner decision 1.
+          words: where === "memory" ? t.words : undefined,
+          partial,
+        };
+      }),
+    ),
+  );
+
+  // "Seal to a file instead" (spec 15): the envelope written with 'seal', for email or a USB stick.
+  ipcMain.handle(
+    "compose:seal",
+    open(
+      safe(async (_e, input) => {
+        const p = planSend(input);
+        if (!p.ok) return p;
+        const plan = p.plan;
+        const src = sources.get(plan.lk.token);
+        if (!src || !src.bytes) return fail("Check the address again.", "The app looks the address up again before sealing.");
+        const armor = Boolean(input && input.armor);
+        const host = (() => {
+          try {
+            return new URL(/^https?:/.test(plan.lk.address) ? plan.lk.address : `https://${plan.lk.address.split("@").pop()}`).hostname;
+          } catch {
+            return "drop";
+          }
+        })();
+        const d = await dialog.showSaveDialog(win, {
+          title: "Save the sealed message",
+          defaultPath: path.join(os.homedir(), "Desktop", `${safeFileName(`Sealed message for ${host}`)}${armor ? ".txt" : ".nightside"}`),
+          buttonLabel: "Save",
+        });
+        if (d.canceled || !d.filePath) return { ok: false, cancelled: true };
+        let scratch;
+        try {
+          scratch = await store.sentScratch();
+        } catch {
+          return noRamError();
+        }
+        let r;
+        try {
+          // The descriptor (public) goes through the scratch folder; the message on standard input.
+          const desc = path.join(scratch.dir, "descriptor.cbor");
+          fs.writeFileSync(desc, src.bytes, { mode: 0o600 });
+          // The save dialog already asked whether to replace a file of that name.
+          fs.rmSync(d.filePath, { force: true });
+          const args = compose.sealArgs({ descriptor: desc, out: d.filePath, fingerprint: plan.fingerprint, type: plan.type, profile: plan.profile, from: plan.from, files: plan.files.map((f) => f.path), armor });
+          r = await cli.run(args, { stdin: plan.text, timeoutMs: 10 * 60 * 1000 });
+        } finally {
+          await scratch.cleanup();
+        }
+        const t = compose.takeWords(r.stderr);
+        r.stderr = "";
+        if (r.code !== 0) return { ok: false, error: sendError(cli.errorLine(t.clean)) };
+        const rec = newRecord(plan, "sealed", { status: "sealed", tor: torOn(cfg.app), savedAs: path.basename(d.filePath) });
+        const where = keepWordsFor(rec, t.words);
+        saveRecord(rec, plan);
+        notifySent();
+        return { ok: true, sent: publicSent(rec), wordsWhere: where, words: where === "memory" ? t.words : undefined, file: path.basename(d.filePath) };
+      }),
+    ),
+  );
+
+  ipcMain.handle(
+    "sent:list",
+    open(
+      safe(async () => {
+        const items = sentBox.list();
+        // Sends waiting to be resumed whose sealed copy is gone (the RAM disk
+        // went with a lock or a restart) cannot be resumed any more.
+        if (items.some((r) => r.status === "pending")) {
+          const ids = await pendingUploads();
+          if (ids) for (const r of items) if (r.status === "pending" && r.pendingId) r.pendingGone = !ids.has(r.pendingId);
+        }
+        return {
+          ok: true,
+          items: items.map(publicSent),
+          wordsLocked: !sentBox.sessionOnly && vault.exists() && !vault.isUnlocked() && items.some((r) => r.receipts),
+          noTrace: mode === "memory",
+          keepCopy: cfg.app.sent.keepCopy !== false,
+        };
+      }),
+      { ok: false, items: [] },
+    ),
+  );
+
+  ipcMain.handle("sent:get", open(safe((_e, id) => publicSent(sentBox.get(String(id))) || fail("This message is no longer here."))));
+
+  // The person opened the row: the "did not verify" note has been shown once (spec 17).
+  ipcMain.handle(
+    "sent:seen",
+    open(
+      safe((_e, id) => {
+        const rec = sentBox.get(String(id));
+        if (rec && ((rec.badReply && !rec.badReplySeen) || (rec.reply && !rec.replySeen))) {
+          if (rec.badReply) rec.badReplySeen = true;
+          if (rec.reply) rec.replySeen = true;
+          sentBox.put(rec);
+        }
+        return { ok: true };
+      }),
+    ),
+  );
+
+  ipcMain.handle("sent:check", open(safe((_e, ids) => checkReceipts(Array.isArray(ids) ? ids.map(String) : null, false))));
+
+  // On the inbox timer: at most once every 15 minutes, one request per message (spec 17).
+  ipcMain.handle(
+    "sent:autoCheck",
+    open(
+      safe(async () => {
+        if (!compose.autoDue(lastAutoReceipts)) return { ok: true, skipped: true };
+        lastAutoReceipts = Date.now();
+        return checkReceipts(null, true);
+      }),
+    ),
+  );
+
+  // Shows the words: asks for Touch ID or the passphrase every time, even
+  // with the vault open (spec 16, decision 2).
+  ipcMain.handle(
+    "sent:reveal",
+    open(
+      safe(async (_e, id, auth) => {
+        const rec = sentBox.get(String(id));
+        if (!rec) return fail("This message is no longer here.");
+        if (!sentBox.words(rec.id)) {
+          if (sentBox.hasWords(rec.id) === null) return { ok: false, needVault: "unlock" };
+          return fail("The receipt words of this message are not on this computer.", rec.wordsWhere === "memory" ? "They were kept in memory only and went when the app closed." : "");
+        }
+        const a = auth || {};
+        if (a.biometric) {
+          if (!biometricOk) return fail(`${platform.names.biometric} is not available.`, "Use your passphrase.");
+          try {
+            await platform.promptBiometric(systemPreferences, "show your receipt words");
+          } catch {
+            return { ok: false, cancelled: true };
+          }
+        } else if (vault.exists()) {
+          const bad = await tryPassphrase(() => vault.verify(String(a.passphrase || "")));
+          if (bad) return bad;
+        } else if (!(mode === "memory" && a.confirm === true)) {
+          // No passphrase and no fingerprint check exist only in no-trace mode
+          // without a vault: a plain confirmation is all there is to ask.
+          return fail("Confirm first.");
+        }
+        return { ok: true, words: sentBox.words(rec.id), showMs: 30000 };
+      }),
+    ),
+  );
+
+  ipcMain.handle("clipboard:secret", (_e, text) => {
+    copySecret(String(text || "").slice(0, 400));
+    return true;
+  });
+
+  // Import receipt (spec 16): ten words and the drop address of a message sent elsewhere.
+  ipcMain.handle(
+    "sent:import",
+    open(
+      safe(async (_e, input) => {
+        const i = input || {};
+        const words = compose.normalizeWords(i.words);
+        if (!words) return fail("Type the ten receipt words.", "Ten words, in the order you got them, with spaces between them.");
+        const need = sentBox.vaultNeed();
+        if (need || (vault.exists() && !vault.isUnlocked())) return { ok: false, needVault: need || "unlock" };
+        const lk = await doLookup(String(i.address || "").slice(0, 600), "");
+        if (!lk.ok) return lk;
+        const m = pinFor(lk);
+        if (m.status === "changed") return fail(`The key for ${m.contact.name} changed since you saved it.`, "Look the address up to compare the keys first.");
+        const sentAt = new Date().toISOString();
+        const ttl = receiptTtl(lk, "");
+        const rec = {
+          ...newRecord({ lk, fingerprint: m.status === "match" ? m.contact.fingerprint : lk.fingerprint, contact: m.status === "match" ? m.contact : null, files: [], text: "", from: "", chosen: "", type: "" }, "imported", {}),
+          keptCopy: false,
+          text: null,
+          firstLine: String(i.label || "").trim().slice(0, 140),
+          sentAt,
+          // Sent elsewhere at an unknown time: asked about for as long as the drop could keep it.
+          expiresAt: compose.expiry(sentAt, ttl),
+          type: "",
+          profile: "",
+        };
+        keepWordsFor(rec, words);
+        sentBox.put(rec);
+        const c = await checkReceipts([rec.id], false);
+        notifySent();
+        return { ok: true, sent: publicSent(sentBox.get(rec.id)), check: c };
+      }),
+    ),
+  );
+
+  ipcMain.handle(
+    "sent:remove",
+    open(
+      safe(async (_e, id) => {
+        const rec = sentBox.get(String(id));
+        if (!rec) return { ok: true };
+        if (rec.status === "pending" && rec.pendingId) {
+          try {
+            await cli.run(["send", "--discard", rec.pendingId, "--state-dir", store.uploadsDir()], { timeoutMs: 20000 });
+          } catch {
+            // the sealed copy is gone already
+          }
+        }
+        await sentBox.remove(rec.id);
+        notifySent();
+        return { ok: true };
+      }),
+    ),
+  );
+
+  // A send that stopped half way (spec 15): 'send --resume ID' with the app's own state folder.
+  ipcMain.handle(
+    "sent:resume",
+    open(
+      safe(async (_e, id) => {
+        const rec = sentBox.get(String(id));
+        if (!rec || rec.status !== "pending" || !rec.pendingId) return fail("This message is not waiting to be sent.");
+        if (busyInboxes.has(SEND_BUSY)) return fail("The app is busy sending or checking.", "Wait for it to finish, then try again.");
+        const routed = await routing();
+        if (routed.error) return routed.error;
+        if (rec.tor && !routed.route.tor) return fail("This message was started through Tor.", "Turn Tor on to finish sending it.");
+        busyInboxes.add(SEND_BUSY, "send");
+        let r;
+        try {
+          // --resume takes only --state-dir, --tor-proxy and the test switch.
+          const args = ["send", "--resume", rec.pendingId, "--state-dir", store.uploadsDir()];
+          if (routed.route.tor) args.push("--tor-proxy", routed.route.proxy);
+          args.push(...cli.testArgs(rec.to, routed.app));
+          r = await cli.run(args, { timeoutMs: 30 * 60 * 1000 });
+        } finally {
+          busyInboxes.delete(SEND_BUSY);
+        }
+        const t = compose.takeWords(r.stderr);
+        r.stderr = "";
+        if (r.code !== 0) {
+          const err = sendError(cli.errorLine(t.clean));
+          reportRoute(routed.route, { ok: false, error: err });
+          return { ok: false, error: err };
+        }
+        reportRoute(routed.route, { ok: true });
+        const committed = compose.committedLine(t.clean);
+        rec.status = "sent";
+        rec.pendingId = null;
+        if (committed) rec.committed = committed.line;
+        sentBox.put(rec);
+        notifySent();
+        return { ok: true, sent: publicSent(rec) };
+      }),
+    ),
+  );
+
+  // Stops a send that waits: its sealed copy is deleted. What a drop already holds expires there unread.
+  ipcMain.handle(
+    "sent:discard",
+    open(
+      safe(async (_e, id) => {
+        const rec = sentBox.get(String(id));
+        if (!rec || rec.status !== "pending") return fail("This message is not waiting to be sent.");
+        await cli.run(["send", "--discard", rec.pendingId, "--state-dir", store.uploadsDir()], { timeoutMs: 20000 });
+        rec.status = "stopped";
+        rec.pendingId = null;
+        sentBox.put(rec);
+        notifySent();
+        return { ok: true, sent: publicSent(rec) };
+      }),
+    ),
+  );
+
+  // A kept file or a reply's file: Preview for images and PDFs, Finder for the rest.
+  ipcMain.handle(
+    "sent:openFile",
+    open(
+      safe(async (_e, id, which, reveal) => {
+        const rec = sentBox.get(String(id));
+        if (!rec) return fail("This message is no longer here.");
+        const w = String(which || "");
+        let name;
+        let entry;
+        let risky = false;
+        let kind = "";
+        if (/^file-\d+$/.test(w)) {
+          entry = rec.files.find((f) => f.kept === w);
+          name = entry && entry.name;
+        } else if (/^reply-part-\d+$/.test(w) && rec.reply) {
+          entry = rec.reply.files.find((f) => `reply-part-${f.part}` === w);
+          name = entry && entry.name;
+          risky = Boolean(entry && entry.risky);
+          kind = entry ? entry.kind : "";
+        }
+        if (!entry) return fail("This file is not kept.");
+        let p;
+        try {
+          p = await store.sentExport(rec.id, w, name);
+        } catch {
+          p = null;
+        }
+        if (!p) return fail("This file could not be opened.");
+        if (!reveal && !risky && (kind === "image" || kind === "pdf")) await openWithPreview(p);
+        else shell.showItemInFolder(p);
+        return { ok: true, temporary: store.kind !== "disk" };
+      }),
+    ),
+  );
+
+  // "Keep a copy of what I send" (spec 16), on by default.
+  ipcMain.handle("sent:setKeepCopy", (_e, on) => {
+    try {
+      cfg = config.setApp(cfg, { ...cfg.app, sent: { keepCopy: Boolean(on) } });
+      return { ok: true, state: publicState() };
+    } catch (err) {
+      return fail(err.message);
+    }
+  });
 }
 
 // ---------- IPC ----------
@@ -1440,6 +2182,8 @@ function registerIpc() {
       return { ok: true, state: publicState() };
     }),
   );
+
+  registerSendingIpc();
 }
 
 app.whenReady().then(async () => {
@@ -1528,6 +2272,7 @@ app.on("will-quit", (e) => {
       await closeStore();
       await dropRam();
     } finally {
+      clearSecretClipboard();
       vault.lock();
       app.exit(0);
     }

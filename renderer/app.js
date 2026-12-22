@@ -189,6 +189,8 @@ function workText(id, why, tor) {
     health: `Checking the health of ${name}${via}...`,
     burn: `Burning the message...`,
     "tor-test": "Testing the Tor connection...",
+    send: tor ? "Sending your message through Tor..." : "Sending your message...",
+    receipt: `Checking for replies${via}...`,
   }[why] || `Working on ${name}...`;
 }
 
@@ -256,7 +258,7 @@ function confirmDialog({ title, text, ok, danger, extra }) {
 // ---------- views ----------
 
 function showView(name) {
-  for (const v of ["lock", "welcome", "wizard", "inbox", "settings", "lookup"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["lock", "welcome", "wizard", "inbox", "settings", "lookup", "compose"]) $(`view-${v}`).hidden = v !== name;
   $("bar-actions").hidden = name === "welcome" || name === "wizard" || name === "lock";
   $("settings-btn").setAttribute("aria-pressed", String(name === "settings"));
   if (name !== "inbox") showError(null);
@@ -276,7 +278,7 @@ function renderRows() {
     const li = el("li");
     const b = el("button", `inbox-row ${cls || ""}`);
     b.type = "button";
-    b.setAttribute("aria-current", String(scope.inboxId === id));
+    b.setAttribute("aria-current", String(!sentMode && scope.inboxId === id));
     if (id) b.dataset.id = id;
     b.classList.toggle("working", Boolean(id && working.inboxes[id]));
     b.append(el("span", "inbox-name", name));
@@ -290,6 +292,7 @@ function renderRows() {
     }
     if (unread) b.append(el("span", "inbox-count", String(unread)));
     b.addEventListener("click", () => {
+      leaveSent();
       scope.inboxId = id;
       selected.clear();
       renderRows();
@@ -305,6 +308,8 @@ function renderRows() {
 // ---------- list ----------
 
 async function loadList() {
+  // The sent box (spec 16) shares the list and detail panes.
+  if (sentMode) return loadSent();
   const r = await api.list(scope);
   items = r.items;
   terms = r.terms;
@@ -737,6 +742,9 @@ function schedule() {
         setInterval(() => {
           nextAuto.set(ib.id, Date.now() + ms);
           check(ib.id, true);
+          // Replies to sent messages ride the same timer; the main process
+          // keeps them at least 15 minutes apart (spec 17).
+          api.sentAutoCheck();
         }, ms),
       );
     }
@@ -1331,6 +1339,7 @@ function paintPrivacy() {
   $("priv-touchid").disabled = !p.lock.enabled;
   $("priv-idle").value = String(p.lock.idleMinutes);
   $("priv-idle").disabled = !p.lock.enabled;
+  $("priv-keep-copy").checked = !(st.app && st.app.sent && st.app.sent.keepCopy === false);
   paintBand();
 }
 
@@ -1734,6 +1743,10 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
   if (e.key === "Escape") {
     if (!$("dialog").hidden) return;
+    if (!$("view-compose").hidden) {
+      $("compose-back").click();
+      return;
+    }
     if (!$("inspector").hidden) closeInspector();
     else if (!$("lightbox").hidden) closeLightbox();
     else if (!$("view-lookup").hidden && $("lookup-changed").hidden) {
@@ -2457,6 +2470,871 @@ async function inspectMessage() {
   openInspector(await api.inspectMessage(ref.inboxId, ref.id, false), { message: ref });
 }
 
+// ---------- compose (spec 15) ----------
+
+let cz = null; // the composer: { lookup, files, busy }
+let suggestPick = -1;
+
+const TYPE_NAMES = { tip: "A tip", contact: "A message to get in touch", report: "A report", file: "Files", secret: "A secret" };
+const PROFILE_NAMES = {
+  tip: "As a tip, can be answered",
+  contact: "As a contact message, can be answered",
+  agent: "For an assistant, can be answered",
+  secret: "As a secret, cannot be answered",
+  file: "As files, cannot be answered",
+  report: "As a report, cannot be answered",
+  hook: "As an automatic notice, cannot be answered",
+};
+const typeName = (t) => TYPE_NAMES[String(t).split("/")[0]] || t;
+
+function composeReset() {
+  cz = { lookup: null, files: [], busy: false, shownWords: null };
+  $("compose-to").value = "";
+  $("compose-from").value = "";
+  $("compose-text").value = "";
+  composeLookupReset();
+  renderComposeFiles();
+  $("compose-error").hidden = true;
+  $("compose-words-text").textContent = "";
+  $("compose-form-box").hidden = false;
+  $("compose-done").hidden = true;
+}
+
+function composeLookupReset() {
+  if (cz) cz.lookup = null;
+  $("compose-to-error").hidden = true;
+  $("compose-owner").hidden = true;
+  $("compose-changed").hidden = true;
+  $("compose-suggest").hidden = true;
+  paintComposeOptions();
+  paintComposePlan();
+}
+
+/** Opens the composer. A draft in progress is kept (in memory only, decision 2). */
+function openCompose(to) {
+  if (!st || st.locked) return;
+  if (!cz || !$("compose-done").hidden) composeReset();
+  showView("compose");
+  $("compose-notrace").hidden = st.privacy.mode !== "memory";
+  if (to) {
+    $("compose-to").value = to;
+    composeCheck();
+  }
+  setTimeout(() => ($("compose-to").value ? $("compose-text") : $("compose-to")).focus(), 30);
+}
+
+/** Contacts whose name or address starts with what is typed (spec 11). */
+async function paintSuggest() {
+  const q = $("compose-to").value.trim().toLowerCase();
+  const ul = $("compose-suggest");
+  ul.replaceChildren();
+  suggestPick = -1;
+  if (!q) return (ul.hidden = true);
+  const s = await api.contacts();
+  const list = s && s.readable ? s.list : [];
+  const hits = list.filter((c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q)).slice(0, 6);
+  for (const c of hits) {
+    const li = el("li");
+    const b = el("button", "");
+    b.type = "button";
+    b.append(el("b", "", c.name), el("span", "hint", c.address));
+    b.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      $("compose-to").value = c.address;
+      ul.hidden = true;
+      composeCheck();
+    });
+    li.append(b);
+    ul.append(li);
+  }
+  ul.hidden = hits.length === 0;
+}
+
+async function composeCheck(e) {
+  if (e) e.preventDefault();
+  const address = $("compose-to").value.trim();
+  $("compose-suggest").hidden = true;
+  if (!address || (cz.lookup && cz.lookup.input === address)) return;
+  composeLookupReset();
+  $("compose-to-busy").hidden = false;
+  $("compose-to-go").disabled = true;
+  let r;
+  try {
+    r = await api.composeLookup(address);
+  } finally {
+    $("compose-to-busy").hidden = true;
+    $("compose-to-go").disabled = false;
+  }
+  if ($("compose-to").value.trim() !== address) return;
+  if (!r || !r.ok) {
+    const err = (r && r.error) || { title: "This address could not be checked.", detail: "" };
+    $("compose-to-error-title").textContent = r && r.needDoh ? "Name addresses need a secure DNS server." : err.title;
+    $("compose-to-error-detail").textContent = r && r.needDoh ? "Choose one under Settings, Network, or use the drop's https address instead." : err.detail || "";
+    $("compose-to-error").hidden = false;
+    return;
+  }
+  cz.lookup = r;
+  if (r.contact && r.contact.status === "changed") {
+    $("compose-changed").hidden = false;
+    $("compose-changed-cancel").focus();
+    paintComposeOptions();
+    paintComposePlan();
+    return;
+  }
+  $("compose-chart").replaceChildren(chart(r.fingerprint));
+  const c = r.contact || {};
+  $("compose-owner-name").textContent = c.status === "match" || c.status === "accepted" ? c.contact.name : r.address;
+  $("compose-fp").textContent = groups(r.fingerprint);
+  $("compose-owner-check").textContent = ownerCheckText(r);
+  $("compose-owner-check").classList.toggle("unsure", !(c.status === "match" || c.status === "accepted" || r.kind === "key"));
+  $("compose-owner").hidden = false;
+  paintComposeOptions();
+  paintComposePlan();
+}
+
+/** In plain words: how sure the app is that this key is the owner's. */
+function ownerCheckText(r) {
+  const c = r.contact || {};
+  if (c.status === "match" || c.status === "accepted") return `\u2713 Verified: the key matches the one you saved for ${c.contact.name}.`;
+  if (c.status === "locked") return "Not compared with your contacts yet: they are behind your passphrase, which is asked before sending.";
+  if (r.kind === "key") return "\u2713 Verified: the key matches the one in the address.";
+  if (r.kind === "name") return "Found through DNS, so not verified another way. For a sensitive message, compare the fingerprint with the owner first.";
+  return "Not verified yet: this is the first time the app sees this drop. Save it as a contact to be warned if its key ever changes.";
+}
+
+function paintComposeOptions() {
+  const r = cz && cz.lookup;
+  const accepts = r ? r.accepts || [] : [];
+  const profiles = r ? r.profiles || [] : [];
+  const fill = (sel, values, label) => {
+    const prev = sel.value;
+    sel.replaceChildren();
+    if (values.length > 1) {
+      const o = el("option", "", "Choose...");
+      o.value = "";
+      sel.append(o);
+    }
+    for (const v of values) {
+      const o = el("option", "", label(v));
+      o.value = v;
+      sel.append(o);
+    }
+    if (values.includes(prev)) sel.value = prev;
+  };
+  fill($("compose-type"), accepts, typeName);
+  fill($("compose-profile"), profiles.map((p) => p.name), (n) => {
+    const p = profiles.find((x) => x.name === n);
+    return `${PROFILE_NAMES[n] || n}${p && p.ttl ? ` (kept up to ${formatTtl(p.ttl)})` : ""}`;
+  });
+  $("compose-type-row").hidden = accepts.length < 2;
+  $("compose-profile-row").hidden = profiles.length < 2;
+  const choose = accepts.length > 1 || profiles.length > 1;
+  $("compose-more-empty").hidden = choose;
+  $("compose-choose-note").hidden = !choose;
+  // Hidden behind More options unless the drop needs a choice.
+  if (choose) $("compose-more").open = true;
+}
+
+function chosenProfile() {
+  const r = cz && cz.lookup;
+  if (!r) return null;
+  const ps = r.profiles || [];
+  const name = ps.length === 1 ? ps[0].name : $("compose-profile").value;
+  return ps.find((p) => p.name === name) || null;
+}
+
+/** What will happen when the person presses Send, said before they do. */
+function paintComposePlan() {
+  const r = cz && cz.lookup;
+  const box = $("compose-plan");
+  if (!r || (r.contact && r.contact.status === "changed")) {
+    box.hidden = true;
+    return;
+  }
+  const ul = $("compose-plan-list");
+  ul.replaceChildren();
+  const add = (label, text, cls) => {
+    const li = el("li", cls || "");
+    li.append(el("b", "", label), el("span", "", text));
+    ul.append(li);
+  };
+  const c = r.contact || {};
+  const who = c.status === "match" || c.status === "accepted" ? `${c.contact.name} (${r.address})` : r.address;
+  add("Goes to", who);
+  const verified = c.status === "match" || c.status === "accepted" || r.kind === "key";
+  add("Owner's key", verified ? "Verified." : c.status === "locked" ? "Compared with your contacts once you enter your passphrase." : r.kind === "name" ? "Found through DNS, not verified another way." : "Not verified: seen for the first time.", verified ? "good" : "warn-text");
+  const tor = st.tor && st.tor.on;
+  add("How", tor ? "Through Tor: the drop cannot see where you are." : "Directly over the internet: the drop and your internet provider can see that this computer connected. Turn on Tor under Settings, Network, to hide that.", tor ? "good" : "");
+  const p = chosenProfile();
+  const ps = r.profiles || [];
+  if (p && p.replies) {
+    add(
+      "Answer",
+      st.privacy.mode === "memory"
+        ? "You get ten receipt words to check later whether it arrived and read the answer. No-trace mode: they are kept in memory only and lost when the app quits."
+        : "You get ten receipt words to check later whether it arrived and read the answer. The app keeps them for you, behind your passphrase.",
+      st.privacy.mode === "memory" ? "warn-text" : "",
+    );
+  } else if (p || ps.length === 1) add("Answer", "This kind of message cannot be answered, so no receipt words are given.");
+  else add("Answer", "Choose how the drop keeps it under More options.");
+  box.hidden = false;
+  paintComposeSize();
+}
+
+function paintComposeSize() {
+  const r = cz && cz.lookup;
+  const limit = r && r.limits ? r.limits.message : 0;
+  const text = new Blob([$("compose-text").value]).size;
+  const total = text + (cz ? cz.files.reduce((n, f) => n + (f.size || 0), 0) : 0);
+  $("compose-size").hidden = !limit || (cz && !cz.files.length && total < 1024);
+  if (!limit) return;
+  const pct = Math.min(100, Math.round((100 * total) / limit));
+  $("compose-size-bar").style.width = `${pct}%`;
+  $("compose-size").classList.toggle("over", total > limit);
+  $("compose-size-text").textContent = total > limit ? `${formatSize(total)}: too large. This drop takes up to ${formatSize(limit)}.` : `${formatSize(total)} of ${formatSize(limit)} this drop takes`;
+}
+
+function renderComposeFiles() {
+  const ul = $("compose-files");
+  ul.replaceChildren();
+  for (const f of cz ? cz.files : []) {
+    const li = el("li");
+    li.append(el("span", "", `${f.name}  \u00b7  ${formatSize(f.size)}`));
+    const b = el("button", "", "\u00d7");
+    b.type = "button";
+    b.setAttribute("aria-label", `Remove ${f.name}`);
+    b.addEventListener("click", () => {
+      cz.files = cz.files.filter((x) => x.token !== f.token);
+      renderComposeFiles();
+    });
+    li.append(b);
+    ul.append(li);
+  }
+  paintComposeSize();
+}
+
+function composeError(err) {
+  $("compose-error-title").textContent = err ? err.title : "";
+  $("compose-error-detail").textContent = err ? err.detail || "" : "";
+  $("compose-error").hidden = !err;
+}
+
+/**
+ * The passphrase the receipt words need (spec 16): set once at the first
+ * send that gives words, or entered when it is closed. Resolves true when ready.
+ */
+async function readyWordsVault(need) {
+  if (need === "create") {
+    const p = await askPassphrase({
+      title: "Set a passphrase for your receipt words",
+      text: `Your receipt words need a passphrase to be kept safe: with them, anyone could read the answer to your message. ${CREATE_TEXT}`,
+      ok: "Set passphrase",
+      create: true,
+    });
+    if (!p) return false;
+    const r = await api.sentVault(p);
+    if (!r.ok) {
+      composeError(r.error);
+      return false;
+    }
+    if (r.state) st = r.state;
+    return true;
+  }
+  const p = await askPassphrase({ title: "Enter your passphrase", text: "Your contacts and receipt words are kept behind your passphrase. Enter it to go on.", ok: "Continue" });
+  if (!p) return false;
+  const r = await api.sentVault({ passphrase: p.passphrase });
+  if (!r.ok) {
+    composeError(r.error);
+    return false;
+  }
+  if (r.state) st = r.state;
+  return true;
+}
+
+function composeInput() {
+  return {
+    token: cz.lookup ? cz.lookup.composeToken : "",
+    text: $("compose-text").value,
+    from: $("compose-from").value,
+    type: $("compose-type").value,
+    profile: $("compose-profile").value,
+    files: cz.files.map((f) => f.token),
+  };
+}
+
+async function composeSend(e, how) {
+  if (e) e.preventDefault();
+  if (!cz || cz.busy) return;
+  composeError(null);
+  if (!cz.lookup) {
+    await composeCheck();
+    if (!cz.lookup) {
+      if ($("compose-to-error").hidden) composeError({ title: "Who is it for?", detail: "Type the drop address or a saved contact's name under To." });
+      return;
+    }
+  }
+  if (cz.lookup.contact && cz.lookup.contact.status === "changed") return composeError({ title: "Nothing was sent.", detail: "The key for this address changed since you saved it. Compare the keys first." });
+  const seal = how === "seal";
+  let armor = false;
+  if (seal) {
+    const box = el("div", "choice-cards stack");
+    for (const [value, title, small, checked] of [
+      ["file", "A file", "For a USB stick or a shared folder. Any size the drop takes.", true],
+      ["text", "Text to paste", "For an email or a chat. Short messages only.", false],
+    ]) {
+      const label = el("label", "choice-card");
+      const input = el("input");
+      input.type = "radio";
+      input.name = "seal-as";
+      input.value = value;
+      input.checked = checked;
+      const span = el("span");
+      span.append(el("b", "", title), el("small", "", small));
+      label.append(input, span);
+      box.append(label);
+    }
+    const ok = await confirmDialog({
+      title: "Seal to a file instead?",
+      text: "The message is sealed here and saved, without being sent. Carry it to the drop yourself, or give it to someone who can.",
+      ok: "Choose where to save",
+      extra: box,
+    });
+    if (!ok) return;
+    armor = (box.querySelector("input:checked") || {}).value === "text";
+  }
+  for (let tries = 0; tries < 3; tries++) {
+    cz.busy = true;
+    $("compose-send").disabled = true;
+    $("compose-seal").disabled = true;
+    $("compose-busy").hidden = false;
+    $("compose-busy-text").textContent = seal ? "Sealing..." : st.tor && st.tor.on ? "Sending through Tor..." : "Sending...";
+    let r;
+    try {
+      r = seal ? await api.seal({ ...composeInput(), armor }) : await api.send(composeInput());
+    } finally {
+      cz.busy = false;
+      $("compose-send").disabled = false;
+      $("compose-seal").disabled = false;
+      $("compose-busy").hidden = true;
+    }
+    if (r.needVault) {
+      if (!(await readyWordsVault(r.needVault))) return;
+      continue;
+    }
+    if (r.cancelled) return;
+    if (!r.ok) {
+      if (r.choose) $("compose-more").open = true;
+      return composeError(r.error);
+    }
+    return composeDone(r, seal);
+  }
+}
+
+function composeDone(r, seal) {
+  const s = r.sent;
+  $("compose-form-box").hidden = true;
+  $("compose-done").hidden = false;
+  $("compose-done-title").textContent = seal ? "Sealed and saved" : s.status === "pending" ? "Not fully sent yet" : "Sent";
+  const who = s.toName || s.to;
+  $("compose-done-text").textContent = seal
+    ? `Your message for ${who} is sealed and saved as ${r.file}. Only the owner can open it.`
+    : s.status === "pending"
+      ? `Your message for ${who} is sealed, but the upload stopped before it finished. Open Sent and choose Finish sending to continue.`
+      : `Your message was sealed and handed to ${s.toName ? `${s.toName}'s drop` : `the drop at ${s.to}`}. Only the owner can open it.`;
+  $("compose-done-committed").hidden = !s.committed;
+  $("compose-done-committed").textContent = s.committed || "";
+  $("compose-done-partial").hidden = !r.partial;
+  $("compose-done-partial").textContent = r.partial ? `${r.partial.title} ${r.partial.detail || ""}`.trim() : "";
+  $("compose-done-vault").hidden = r.wordsWhere !== "vault";
+  $("compose-done-memory").hidden = r.wordsWhere !== "memory";
+  $("compose-done-none").hidden = r.wordsWhere !== "none";
+  $("compose-done-memory-text").textContent =
+    st.privacy.mode === "memory"
+      ? "No-trace mode is on, so your ten receipt words are kept in memory only. They are lost when the app quits or restarts. With them, you can check later whether your message arrived and read the answer."
+      : "Your passphrase was closed while sending, so your ten receipt words are kept in memory only, until the app quits. Write them down now.";
+  cz.shownWords = r.words || null;
+  $("compose-words-hidden").hidden = false;
+  $("compose-words-shown").hidden = true;
+  $("compose-words-text").textContent = "";
+  $("compose-open-sent").focus();
+}
+
+// ---------- sent box (specs 16 and 17) ----------
+
+let sentMode = false;
+let sentItems = [];
+let sentState = null;
+let sentCurrent = null;
+let wordsTimer = null;
+
+/** The status of a sent message in plain words, and what it means. */
+function sentStatus(rec) {
+  if (rec.reply) return ["Replied", "The owner answered. Their reply is below."];
+  if (rec.status === "pending") {
+    return rec.pendingGone
+      ? ["Not fully sent", "The upload stopped, and the sealed copy waiting to be sent went when the app closed or locked. Remove it and send the message again."]
+      : ["Not fully sent", "The upload stopped before every part arrived. Finish sending to continue from where it stopped."];
+  }
+  if (rec.status === "stopped") return ["Stopped", "You stopped this message before it was fully sent."];
+  if (rec.expired) return ["Expired", "The drop no longer keeps this message, so the app stopped asking about it."];
+  if (rec.status === "acknowledged") return ["Picked up by the owner", "The owner has your message. If they answer, the reply shows here."];
+  if (rec.status === "held") return ["Waiting at the drop", "The drop holds your message. The owner has not picked it up yet."];
+  if (rec.status === "unknown") return ["No news yet", "The drop knows nothing about this message yet. If you sent it as a file, it may not have reached the drop."];
+  if (rec.status === "sealed") return ["Saved to a file", rec.savedAs ? `Saved as ${rec.savedAs}. It is asked about once it reaches the drop.` : "Saved to a file."];
+  if (rec.kind === "imported") return ["Not checked yet", "Followed from its receipt words."];
+  return ["Sent", rec.receipts ? "The app checks for an answer on its own." : "This drop gives no receipt words, so no answer can come back here."];
+}
+
+function paintSentRow() {
+  const b = $("sent-row");
+  b.setAttribute("aria-current", String(sentMode));
+  const replies = sentItems.filter((r) => r.reply && !r.replySeen).length;
+  b.querySelector(".inbox-count") && b.querySelector(".inbox-count").remove();
+  if (replies) b.append(el("span", "inbox-count", String(replies)));
+}
+
+async function openSent() {
+  if (!st || st.locked) return;
+  if ($("view-inbox").hidden) showView("inbox");
+  sentMode = true;
+  for (const id of ["list", "empty"]) $(id).hidden = true;
+  document.querySelector(".tools:not(#sent-tools)").hidden = true;
+  $("sent-tools").hidden = false;
+  $("sent-list").hidden = false;
+  $("message").hidden = true;
+  $("multi").hidden = true;
+  renderRows();
+  await loadSent();
+}
+
+function leaveSent() {
+  if (!sentMode) return;
+  sentMode = false;
+  sentCurrent = null;
+  hideWords();
+  document.querySelector(".tools:not(#sent-tools)").hidden = false;
+  $("sent-tools").hidden = true;
+  $("sent-list").hidden = true;
+  $("sent-detail").hidden = true;
+  $("list").hidden = false;
+  paintSentRow();
+}
+
+async function loadSent() {
+  const r = await api.sentList();
+  if (!r || !r.ok) return;
+  sentState = r;
+  sentItems = r.items;
+  $("sent-locked").hidden = !r.wordsLocked;
+  paintSentRow();
+  if (!sentMode) return;
+  const n = sentItems.length;
+  $("count").textContent = n === 1 ? "1 sent message" : `${n} sent messages`;
+  const ul = $("sent-list");
+  ul.replaceChildren();
+  if (!n) {
+    const li = el("li", "sent-empty");
+    li.append(el("p", "hint", "Nothing sent yet. Write to someone with New message."));
+    ul.append(li);
+  }
+  for (const rec of sentItems) {
+    const li = el("li");
+    li.tabIndex = 0;
+    li.dataset.id = rec.id;
+    li.classList.toggle("selected", sentCurrent && sentCurrent.id === rec.id);
+    li.classList.toggle("unread", Boolean(rec.reply && !rec.replySeen));
+    const av = el("div", "avatar");
+    av.setAttribute("aria-hidden", "true");
+    avatar(av, rec.toName || "");
+    const main = el("div", "item-main");
+    const top = el("div", "item-top");
+    top.append(el("span", "item-from", `To ${rec.toName || rec.to}`), el("span", "item-right", formatTime(rec.sentAt)));
+    main.append(top, el("div", "item-preview", rec.firstLine || (rec.keptCopy ? "(empty message)" : "No copy kept")));
+    const marks = el("div", "item-marks");
+    marks.append(el("span", rec.status === "pending" || rec.badReply ? "warn" : "", sentStatus(rec)[0]));
+    if (rec.receipts && rec.wordsWhere === "memory") marks.append(el("span", "warn", rec.words === "here" ? "Words in memory only" : "Words lost"));
+    if (rec.badReply && !rec.badReplySeen) marks.append(el("span", "warn", "A reply did not verify"));
+    main.append(marks);
+    li.append(av, main);
+    li.addEventListener("click", () => openSentItem(rec.id));
+    li.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openSentItem(rec.id);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const next = e.key === "ArrowDown" ? li.nextElementSibling : li.previousElementSibling;
+        if (next && next.dataset.id) {
+          next.focus();
+          openSentItem(next.dataset.id);
+        }
+      }
+    });
+    ul.append(li);
+  }
+  if (sentCurrent) {
+    const again = sentItems.find((x) => x.id === sentCurrent.id);
+    if (again) renderSentItem(again);
+    else {
+      sentCurrent = null;
+      $("sent-detail").hidden = true;
+    }
+  }
+  $("placeholder").hidden = Boolean(sentCurrent);
+  if (!sentCurrent) $("placeholder-text").textContent = n ? "Select a sent message to see it." : "Messages you send show here, with their answers.";
+}
+
+async function openSentItem(id) {
+  hideWords();
+  const rec = await api.sentGet(id);
+  if (!rec || rec.ok === false) return;
+  sentCurrent = rec;
+  for (const li of $("sent-list").children) li.classList.toggle("selected", li.dataset.id === id);
+  renderSentItem(rec);
+  if ((rec.badReply && !rec.badReplySeen) || (rec.reply && !rec.replySeen)) {
+    await api.sentSeen(id);
+    const it = sentItems.find((x) => x.id === id);
+    if (it) Object.assign(it, { replySeen: Boolean(rec.reply), badReplySeen: true });
+    const li = [...$("sent-list").children].find((x) => x.dataset.id === id);
+    if (li) li.classList.remove("unread");
+    paintSentRow();
+  }
+}
+
+function sentFileList(rec, files, owner) {
+  const ul = el("ul", "sent-files");
+  for (const f of files) {
+    const li = el("li");
+    li.append(el("span", "file-name", f.name), el("span", "hint", `  ${formatSize(f.size)}${f.risky ? `  \u00b7  ${f.reason || "could be harmful"}` : ""}`));
+    const which = owner ? `reply-part-${f.part}` : f.kept;
+    if (which && st.privacy.canExport) {
+      if (owner && !f.risky && (f.kind === "image" || f.kind === "pdf")) {
+        const o = el("button", "link small", "Open in Preview");
+        o.type = "button";
+        o.addEventListener("click", () => sentOpen(rec.id, which, false));
+        li.append(o);
+      }
+      const b = el("button", "link small", "Show in Finder");
+      b.type = "button";
+      b.addEventListener("click", () => sentOpen(rec.id, which, true));
+      li.append(b);
+    }
+    ul.append(li);
+  }
+  return ul;
+}
+
+async function sentOpen(id, which, reveal) {
+  const r = await api.openSentFile(id, which, reveal);
+  if (r && r.ok && r.temporary) setStatus("Opened a temporary copy kept in memory. It is removed when the app locks or quits.");
+  else if (r && !r.ok) showError(r.error);
+}
+
+function renderSentItem(rec) {
+  $("placeholder").hidden = true;
+  $("message").hidden = true;
+  const art = $("sent-detail");
+  art.hidden = false;
+  avatar($("sent-avatar"), rec.toName || "");
+  $("sent-to").textContent = `To ${rec.toName || rec.to}`;
+  const how = rec.kind === "sealed" ? "Sealed to a file" : rec.kind === "imported" ? "Followed from receipt words" : rec.tor ? "Sent through Tor" : "Sent directly";
+  $("sent-meta").textContent = `${how} on ${formatFull(rec.sentAt)}${rec.toName ? `  \u00b7  ${rec.to}` : ""}`;
+  $("sent-meta").title = rec.envelopeId || "";
+  const [title, detail] = sentStatus(rec);
+  $("sent-status-text").textContent = title;
+  const parts = [detail];
+  if (rec.committed) parts.push(`${rec.committed}.`);
+  if (rec.lastCheckAt) parts.push(`Last checked ${formatFull(rec.lastCheckAt)}.`);
+  if (rec.expiresAt && !rec.reply && !rec.expired && rec.receipts) parts.push(`The drop keeps it until ${formatFull(rec.expiresAt)} at the latest.`);
+  $("sent-status-detail").textContent = parts.join(" ");
+  $("sent-memory-note").hidden = !(rec.receipts && rec.wordsWhere === "memory");
+  $("sent-bad-reply").hidden = !rec.badReply;
+  $("sent-check-error").hidden = !rec.lastCheckError;
+  $("sent-check-error").textContent = rec.lastCheckError || "";
+  $("sent-pending").hidden = !(rec.status === "pending" && !rec.pendingGone);
+  $("sent-check-one").hidden = !rec.receipts || Boolean(rec.reply) || rec.expired || rec.status === "pending" || rec.status === "stopped";
+
+  // The thread: your message, then the owner's reply (spec 17).
+  const ol = $("sent-thread");
+  ol.replaceChildren();
+  const mine = el("li", "bubble mine");
+  mine.append(el("p", "bubble-who", rec.kind === "imported" ? "You, sent elsewhere" : `You, ${formatFull(rec.sentAt)}`));
+  if (rec.kind === "imported") mine.append(el("p", "hint", rec.firstLine ? `Sent elsewhere: ${rec.firstLine}` : "Sent elsewhere. Only its receipt words were added here."));
+  else if (rec.keptCopy) {
+    if (rec.text) mine.append(el("pre", "body", rec.text));
+    if (rec.from) mine.append(el("p", "hint", `Your contact details: ${rec.from}`));
+  } else mine.append(el("p", "hint", "No copy kept. Turn on Keep a copy of what I send under Settings, Privacy, to keep your next messages."));
+  if (rec.files.length) mine.append(sentFileList(rec, rec.files, false));
+  ol.append(mine);
+  if (rec.reply) {
+    const theirs = el("li", "bubble theirs");
+    theirs.append(el("p", "bubble-who", `${rec.toName || "The owner"}, ${formatFull(rec.reply.receivedAt)}`));
+    theirs.append(el("p", "ok-line", "\u2713 Signed by the owner"));
+    theirs.append(el("pre", "body", rec.reply.text || "(no text)"));
+    if (rec.reply.files.length) {
+      if (rec.reply.files.some((f) => f.risky)) theirs.append(el("p", "hint warn-text", "A file could be harmful, so the app will not open it. If you must look at it, do so on a separate computer that holds nothing important."));
+      theirs.append(sentFileList(rec, rec.reply.files, true));
+    }
+    ol.append(theirs);
+  }
+
+  $("sent-words").hidden = !rec.receipts;
+  const note = rec.words === "locked" ? "Your passphrase is asked first." : rec.words === "lost" ? "Not on this computer any more: they were kept in memory only." : "";
+  $("sent-words-note").textContent = note;
+  $("sent-reveal").disabled = rec.words === "lost";
+  $("sent-reveal").textContent = st.privacy.biometric ? `Show receipt words with ${IS_WIN ? "Windows Hello" : "Touch ID"}` : "Show receipt words";
+}
+
+/** Shows the words for 30 seconds after Touch ID or the passphrase, every time (spec 16). */
+async function revealWords() {
+  if (!sentCurrent) return;
+  const id = sentCurrent.id;
+  let r = null;
+  if (st.privacy.biometric) {
+    r = await api.revealWords(id, { biometric: true });
+    if (r && r.cancelled && !st.privacy.vault) return;
+  }
+  if (!r || r.cancelled || (!r.ok && !r.needVault && st.privacy.vault)) {
+    if (st.privacy.vault) {
+      const p = await askPassphrase({ title: "Show the receipt words?", text: "Enter your passphrase. The words show for 30 seconds.", ok: "Show" });
+      if (!p) return;
+      r = await api.revealWords(id, { passphrase: p.passphrase });
+    } else if (!r) {
+      const ok = await confirmDialog({ title: "Show the receipt words?", text: "Check that nobody can see your screen. The words show for 30 seconds.", ok: "Show" });
+      if (!ok) return;
+      r = await api.revealWords(id, { confirm: true });
+    }
+  }
+  if (r && r.needVault) {
+    if (!(await readyWordsVault("unlock"))) return;
+    return revealWords();
+  }
+  if (!r || !r.ok) {
+    if (r && r.error) showError(r.error);
+    return;
+  }
+  if (!sentCurrent || sentCurrent.id !== id) return;
+  $("sent-words-text").textContent = r.words;
+  $("sent-words-hidden").hidden = true;
+  $("sent-words-shown").hidden = false;
+  let left = Math.round((r.showMs || 30000) / 1000);
+  $("sent-words-timer").textContent = `Hidden in ${left} s`;
+  clearInterval(wordsTimer);
+  wordsTimer = setInterval(() => {
+    left--;
+    if (left <= 0) return hideWords();
+    $("sent-words-timer").textContent = `Hidden in ${left} s`;
+  }, 1000);
+}
+
+function hideWords() {
+  clearInterval(wordsTimer);
+  wordsTimer = null;
+  $("sent-words-text").textContent = "";
+  $("sent-words-shown").hidden = true;
+  $("sent-words-hidden").hidden = false;
+}
+
+/** Copies the words; the main process clears the clipboard after 60 seconds if it still holds them. */
+async function copyWords(text) {
+  if (!text) return;
+  await api.copySecret(text);
+  setStatus("Copied. The clipboard is cleared in 60 seconds.");
+}
+
+async function sentCheck(ids) {
+  $("sent-check").disabled = true;
+  $("sent-check-one").disabled = true;
+  setStatus("Checking for replies...");
+  signal(true);
+  try {
+    const r = await api.sentCheck(ids || null);
+    if (!r.ok) {
+      showError(r.error);
+      setStatus("");
+    } else {
+      if (r.error) showError(r.error);
+      setStatus(r.replies ? (r.replies === 1 ? "A reply arrived" : `${r.replies} replies arrived`) : r.checked ? `No new reply  \u00b7  ${formatTime(new Date().toISOString())}` : "Nothing to check");
+      if (r.replies) arrived();
+    }
+    await loadSent();
+  } finally {
+    signal(false);
+    $("sent-check").disabled = false;
+    $("sent-check-one").disabled = false;
+  }
+}
+
+async function importReceipt() {
+  const box = el("div", "pass-fields");
+  const field = (label, type) => {
+    const l = el("label", "field-label", label);
+    const input = el(type === "area" ? "textarea" : "input");
+    if (type !== "area") input.type = "text";
+    else input.rows = 3;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    box.append(l, input);
+    return input;
+  };
+  const address = field("Drop address you sent to");
+  address.placeholder = "https://example.com/nightside/v1 or tips@example.com";
+  const words = field("The ten receipt words", "area");
+  const label = field("What was it about? (optional, only you see this)");
+  setTimeout(() => address.focus(), 30);
+  const ok = await confirmDialog({
+    title: "Import receipt words",
+    text: "For a message you sent somewhere else, such as a drop's web page. The app then checks it for an answer like the ones you send from here.",
+    ok: "Import",
+    extra: box,
+  });
+  const input = { address: address.value, words: words.value, label: label.value };
+  words.value = "";
+  box.remove();
+  if (!ok) return;
+  for (let tries = 0; tries < 3; tries++) {
+    setStatus("Importing...");
+    const r = await api.importReceipt(input);
+    setStatus("");
+    if (r.needVault) {
+      if (!(await readyWordsVault(r.needVault))) return;
+      continue;
+    }
+    if (!r.ok) return showError(r.error);
+    await loadSent();
+    return openSentItem(r.sent.id);
+  }
+}
+
+async function removeSent() {
+  if (!sentCurrent) return;
+  const ok = await confirmDialog({
+    title: "Remove this message from Sent?",
+    text: sentCurrent.receipts ? "Its receipt words go with it, so you can no longer check it for an answer here. This cannot be undone." : "This cannot be undone.",
+    ok: "Remove",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await api.removeSent(sentCurrent.id);
+  if (!r.ok) return showError(r.error);
+  sentCurrent = null;
+  $("sent-detail").hidden = true;
+  await loadSent();
+}
+
+async function resumeSent() {
+  if (!sentCurrent) return;
+  $("sent-resume").disabled = true;
+  setStatus("Finishing the upload...");
+  try {
+    const r = await api.resumeSent(sentCurrent.id);
+    if (!r.ok) showError(r.error);
+    setStatus(r.ok ? "Sent" : "");
+    await loadSent();
+  } finally {
+    $("sent-resume").disabled = false;
+  }
+}
+
+async function discardSent() {
+  if (!sentCurrent) return;
+  const ok = await confirmDialog({ title: "Stop sending this message?", text: "The part not sent yet is deleted. What a drop already received expires there unread.", ok: "Stop it", danger: true });
+  if (!ok) return;
+  const r = await api.discardSent(sentCurrent.id);
+  if (!r.ok) showError(r.error);
+  await loadSent();
+}
+
+$("compose-btn").addEventListener("click", () => openCompose());
+$("compose-back").addEventListener("click", () => {
+  // Words shown once after a send leave the page with the confirmation.
+  if (!$("compose-done").hidden) composeReset();
+  showView("inbox");
+  if (sentMode) loadSent();
+  else loadList();
+});
+$("compose-to-form").addEventListener("submit", composeCheck);
+$("compose-to").addEventListener("input", () => {
+  if (cz && cz.lookup && cz.lookup.input !== $("compose-to").value.trim()) composeLookupReset();
+  paintSuggest();
+});
+$("compose-to").addEventListener("blur", () => setTimeout(() => {
+  $("compose-suggest").hidden = true;
+  if ($("compose-to").value.trim() && document.activeElement !== $("compose-to-go")) composeCheck();
+}, 150));
+$("compose-to").addEventListener("keydown", (e) => {
+  const items = [...$("compose-suggest").querySelectorAll("button")];
+  if ($("compose-suggest").hidden || !items.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    suggestPick = (suggestPick + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items.forEach((b, n) => b.classList.toggle("active", n === suggestPick));
+  } else if (e.key === "Enter" && suggestPick >= 0) {
+    e.preventDefault();
+    items[suggestPick].dispatchEvent(new MouseEvent("mousedown"));
+  }
+});
+$("compose-form").addEventListener("submit", (e) => composeSend(e, "send"));
+$("compose-seal").addEventListener("click", () => composeSend(null, "seal"));
+$("compose-text").addEventListener("input", paintComposeSize);
+$("compose-type").addEventListener("change", paintComposePlan);
+$("compose-profile").addEventListener("change", paintComposePlan);
+$("compose-attach").addEventListener("click", async () => {
+  cz.files = cz.files.concat(await api.pickComposeFiles());
+  renderComposeFiles();
+});
+$("compose-changed-cancel").addEventListener("click", () => {
+  $("compose-changed").hidden = true;
+  cz.lookup = null;
+  composeError({ title: "Stopped. Nothing was sent.", detail: "Do not write to this address until you know why its key changed." });
+});
+$("compose-changed-compare").addEventListener("click", () => openLookup($("compose-to").value.trim()));
+$("compose-open-sent").addEventListener("click", async () => {
+  composeReset();
+  await openSent();
+  if (sentItems[0]) openSentItem(sentItems[0].id);
+});
+$("compose-another").addEventListener("click", () => {
+  composeReset();
+  openCompose();
+});
+$("compose-words-show").addEventListener("click", () => {
+  if (!cz || !cz.shownWords) return;
+  $("compose-words-text").textContent = cz.shownWords;
+  // Shown once: the words leave the page's memory here.
+  cz.shownWords = null;
+  $("compose-words-hidden").hidden = true;
+  $("compose-words-shown").hidden = false;
+});
+$("compose-words-copy").addEventListener("click", () => copyWords($("compose-words-text").textContent));
+$("sent-row").addEventListener("click", () => openSent());
+$("sent-check").addEventListener("click", () => sentCheck(null));
+$("sent-check-one").addEventListener("click", () => sentCurrent && sentCheck([sentCurrent.id]));
+$("sent-import").addEventListener("click", importReceipt);
+$("sent-unlock").addEventListener("click", async () => {
+  if (await readyWordsVault("unlock")) loadSent();
+});
+$("sent-remove").addEventListener("click", removeSent);
+$("sent-resume").addEventListener("click", resumeSent);
+$("sent-discard").addEventListener("click", discardSent);
+$("sent-reveal").addEventListener("click", revealWords);
+$("sent-words-hide").addEventListener("click", hideWords);
+$("sent-words-copy").addEventListener("click", () => copyWords($("sent-words-text").textContent));
+$("priv-keep-copy").addEventListener("change", async () => {
+  const r = await api.setKeepCopy($("priv-keep-copy").checked);
+  if (r.ok && r.state) st = r.state;
+  $("priv-note").textContent = r.ok ? "Saved" : "";
+});
+api.onSentChanged(() => {
+  if (sentMode && !$("view-inbox").hidden) loadSent();
+  else api.sentList().then((r) => {
+    if (r && r.ok) {
+      sentItems = r.items;
+      paintSentRow();
+    }
+  });
+});
+
 // ---------- menu ----------
 
 api.onMenu(async (action) => {
@@ -2465,7 +3343,9 @@ api.onMenu(async (action) => {
   if (action === "lookup") openLookup();
   else if (action === "contacts") openSettings("contacts");
   else if (action === "inspect-file") openInspector(await api.inspectPick(), {});
-  else if (action === "inspect-message" && !$("view-inbox").hidden) inspectMessage();
+  else if (action === "inspect-message" && !$("view-inbox").hidden && !sentMode) inspectMessage();
+  else if (action === "compose") openCompose();
+  else if (action === "sent") openSent();
 });
 api.onTor(paintTor);
 api.onBusy(paintBusy);
@@ -2560,6 +3440,8 @@ async function start() {
   paintFilters();
   await loadList();
   for (const ib of st.inboxes) if (ib.checkOnLaunch) await check(ib.id);
+  // Replies to sent messages: asked once at launch, then on the inbox timer.
+  api.sentAutoCheck().then(() => loadSent());
 }
 
 start();

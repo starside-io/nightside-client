@@ -34,9 +34,37 @@ Needs: 00, 09, 10, 11.
    person just saw.
 2. Drafts are kept in memory only, never on disk.
 3. Proof of work for such drops is out of scope until the protocol has it.
+4. The message text goes to the command line on standard input (`--message -`), so it is never
+   written to a file, not even in `scratchDir()`. "Seal to a file instead" writes the descriptor
+   (public) to `scratchDir()` for `seal --to`, and the text still goes on standard input.
+5. Plain words for people who are not technical (owner decision): no "envelope", "descriptor",
+   "suite" or "profile" in the main screen. Type and profile sit under a small "More options",
+   which opens by itself, with a note, only when the drop takes more than one. Before Send, a
+   "Before you send" box says who it goes to, whether the owner's key is verified (saved
+   contact, key address) or not (first time, or found through DNS), whether it goes through
+   Tor or directly, and whether ten receipt words come back.
+6. The lookup the person saw is kept in the main process under a token; Send uses exactly that
+   result. A saved contact whose key changed stops the send before sealing, with the red
+   warning and "Compare the keys" (the lookup panel of 10). A closed vault is opened first, so
+   the contacts are always compared. A successful send marks the contact used (11, decision 5).
+7. `--from` is the only way to give contact details to the command line, so they are visible in
+   the process list while the send runs. The words never are (they come back on standard error).
+8. The app's own `--state-dir`: `uploads/` in the data folder with the plain store; on the RAM
+   disk with the encrypted store and in no-trace mode, so a half-sent message there can only be
+   resumed until the app locks or quits. The sent box then says it can no longer be resumed.
+   "Stop it" runs `send --discard`.
+9. "Seal to a file instead" offers a file (any size the drop takes) or text to paste (armor,
+   short messages only). The saved file is followed in the sent box like a sent message, and
+   asked about once it reaches the drop.
+10. New Message is in the Message menu (Cmd+N, Ctrl+N on Windows) and in the top bar; Sent
+    Messages is Cmd+Shift+S.
+11. The composer needs the app set up with an inbox first (the welcome screen comes before it).
+    A sender who has no drop of their own cannot use it yet; left open for the owner.
 
 ## Done when
 
 - [ ] Sending to a key address, a name address and a URL each works and returns receipt words.
-- [ ] A fingerprint mismatch stops before sealing.
-- [ ] An interrupted send can be resumed from the sent box.
+      A URL was sent to a local drop and returned words; key and name addresses need a real
+      host and DNS and were not tried against the local test drop.
+- [x] A fingerprint mismatch stops before sealing.
+- [x] An interrupted send can be resumed from the sent box.

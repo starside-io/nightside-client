@@ -77,6 +77,28 @@ contextBridge.exposeInMainWorld("nightside", {
   onDropInspect: (fn) => {
     dropHandler = fn;
   },
+  // Compose (spec 15), sent box (16) and replies (17). Receipt words reach
+  // the page only from revealWords (after Touch ID or the passphrase) and,
+  // in no-trace mode, once in the answer of a send.
+  composeLookup: call("compose:lookup"),
+  pickComposeFiles: call("compose:pickFiles"),
+  send: call("compose:send"),
+  seal: call("compose:seal"),
+  sentVault: call("sent:vault"),
+  sentList: call("sent:list"),
+  sentGet: call("sent:get"),
+  sentSeen: call("sent:seen"),
+  sentCheck: call("sent:check"),
+  sentAutoCheck: call("sent:autoCheck"),
+  revealWords: call("sent:reveal"),
+  copySecret: call("clipboard:secret"),
+  importReceipt: call("sent:import"),
+  removeSent: call("sent:remove"),
+  resumeSent: call("sent:resume"),
+  discardSent: call("sent:discard"),
+  openSentFile: call("sent:openFile"),
+  setKeepCopy: call("sent:setKeepCopy"),
+  onSentChanged: (fn) => ipcRenderer.on("sent:changed", () => fn()),
   // Menu
   onMenu: (fn) => ipcRenderer.on("menu", (_e, action) => fn(String(action))),
   setMenuContext: (ctx) => ipcRenderer.send("menu:context", { message: Boolean(ctx && ctx.message) }),

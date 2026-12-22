@@ -22,6 +22,8 @@ const APP_DEFAULTS = {
   lock: { enabled: false, touchId: false, idleMinutes: 0 },
   tor: { proxy: "", always: false },
   doh: "",
+  // The sent box (spec 16): keep the text and files of what is sent.
+  sent: { keepCopy: true },
 };
 
 // disk: plain files (default). encrypted: sealed files (spec 05). memory: no-trace mode (spec 07).
@@ -224,6 +226,7 @@ function validateApp(input, inboxes = []) {
   // An encrypted store needs the passphrase at every launch, so the lock is on (spec 06).
   if (app.storage === "encrypted") app.lock.enabled = true;
   if (!app.lock.enabled) app.lock.touchId = false;
+  app.sent.keepCopy = app.sent.keepCopy !== false;
   return app;
 }
 
