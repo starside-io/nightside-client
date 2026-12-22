@@ -41,4 +41,4 @@ Every spec lists its defaults as numbered decisions. These ones matter most:
 4. **18 density:** maximum packing (level L, 2,667 bytes a code) by default on screen.
 5. **12 fingerprint drawing:** the visual fingerprint is a new, versioned drawing rule (print v1). Worth proposing to
    the protocol docs so other clients draw the same chart.
-6. **19 decoder:** one third-party QR decoding library is added, sandboxed.
+6. **19 decoder:** one third-party QR decoding library is added, sandboxed: jsQR 1.4.0 (Apache-2.0), in a hidden sandboxed window.

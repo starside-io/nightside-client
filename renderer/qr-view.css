@@ -1,0 +1,204 @@
+/* QR codes: the viewer (spec 18) and the reader (spec 19). */
+
+.qr-back {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+  background: var(--bg);
+  display: flex;
+  animation: fade-in 0.15s ease-out;
+}
+
+.qr-box {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.qr-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.qr-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ---------- viewer ---------- */
+
+.qr-intro {
+  width: min(620px, calc(100vw - 40px));
+  margin: 28px auto;
+}
+
+.qr-intro .lead {
+  margin-bottom: 8px;
+}
+
+.qr-intro .choice-cards {
+  margin: 16px 0;
+}
+
+.qr-intro .card {
+  margin-bottom: 16px;
+}
+
+.qr-intro .row {
+  margin-top: 8px;
+}
+
+.qr-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+  overflow: hidden;
+}
+
+/* The code carries its own white quiet border of 4 modules, whatever the theme. */
+.qr-code {
+  display: block;
+  background: #fff;
+  image-rendering: pixelated;
+  border-radius: 4px;
+}
+
+.qr-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.qr-which {
+  min-width: 110px;
+  color: var(--butter);
+  font-weight: 600;
+}
+
+.qr-speed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dim);
+  margin: 0;
+}
+
+.qr-speed input {
+  width: 110px;
+}
+
+.qr-speed span:last-child {
+  min-width: 34px;
+}
+
+.qr-density {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.qr-density button {
+  border: 0;
+  border-radius: 0;
+}
+
+.qr-density button.on {
+  background: var(--teal);
+  color: #fff;
+}
+
+/* ---------- reader ---------- */
+
+#qr-reader .qr-body {
+  width: min(720px, calc(100vw - 40px));
+  margin: 0 auto;
+  padding: 24px 0 32px;
+  display: block;
+}
+
+.qr-drop {
+  margin: 16px 0;
+  padding: 26px 20px;
+  border: 1.5px dashed var(--line);
+  border-radius: 14px;
+  text-align: center;
+  color: var(--dim);
+}
+
+.qr-drop p {
+  margin: 0 0 14px;
+}
+
+.qr-drop .row {
+  justify-content: center;
+}
+
+.qr-camera video {
+  display: block;
+  width: 100%;
+  max-height: 46vh;
+  background: #000;
+  border-radius: 12px;
+  object-fit: contain;
+}
+
+.qr-camera .hint {
+  margin-top: 8px;
+}
+
+.qr-progress .card,
+.qr-result .card {
+  margin-top: 14px;
+}
+
+.qr-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.qr-grid span {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--dim);
+}
+
+.qr-grid span.got {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+
+.qr-note-list {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  color: var(--dim);
+}
+
+.qr-result .row {
+  margin-top: 10px;
+}
+
+/* The viewer opens above the reader and the inspector. */
+#qr-viewer {
+  z-index: 16;
+}

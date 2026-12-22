@@ -102,13 +102,38 @@ contextBridge.exposeInMainWorld("nightside", {
   // Menu
   onMenu: (fn) => ipcRenderer.on("menu", (_e, action) => fn(String(action))),
   setMenuContext: (ctx) => ipcRenderer.send("menu:context", { message: Boolean(ctx && ctx.message) }),
+  // QR codes (specs 18 and 19). Camera frames go to the main process as
+  // pixels; pictures dropped on the reader as paths, like the inspector's.
+  qrPrepare: call("qr:prepare"),
+  qrShare: call("qr:share"),
+  qrCodes: call("qr:codes"),
+  qrSave: call("qr:save"),
+  qrReveal: call("qr:reveal"),
+  qrClose: call("qr:close"),
+  qrReadStart: call("qr:readStart"),
+  qrReadStop: call("qr:readStop"),
+  qrPickImages: call("qr:pickImages"),
+  qrFrame: (f) => ipcRenderer.invoke("qr:frame", { width: f.width, height: f.height, data: f.data }),
+  qrCamera: call("qr:camera"),
+  qrSaveRebuilt: call("qr:saveRebuilt"),
+  // While the reader is open, files dropped on the window go to it instead of the inspector.
+  onDropQr: (fn) => {
+    qrDropHandler = typeof fn === "function" ? fn : null;
+  },
   onAppError: (fn) => ipcRenderer.on("app:error", (_e, e) => fn({ title: String(e.title || ""), detail: String(e.detail || ""), raw: "" })),
 });
 
 let dropHandler = null;
+let qrDropHandler = null;
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
   e.preventDefault();
+  if (qrDropHandler) {
+    const paths = [...((e.dataTransfer && e.dataTransfer.files) || [])].map((f) => webUtils.getPathForFile(f)).filter(Boolean);
+    const fn = qrDropHandler;
+    if (paths.length) ipcRenderer.invoke("qr:dropped", paths).then((r) => fn(r));
+    return;
+  }
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   if (!file || !dropHandler) return;
   const p = webUtils.getPathForFile(file);
