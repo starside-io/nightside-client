@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld("nightside", {
   openTorDownload: call("app:openTorDownload"),
   checkTor: call("tor:check"),
   onTor: (fn) => ipcRenderer.on("tor:changed", (_e, t) => fn(t)),
+  busyState: call("busy:get"),
+  onBusy: (fn) => ipcRenderer.on("busy:changed", (_e, b) => fn(b)),
   // Address lookup (spec 10)
   lookup: call("lookup:run"),
   // Contacts (spec 11)

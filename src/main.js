@@ -362,7 +362,31 @@ function asChecked(ib) {
 }
 const index = createIndex();
 let summaries = null; // cache of store.list over every known inbox
-const busyInboxes = new Set();
+// Inboxes doing something with the network, and what: "check", "list",
+// "reply", "health" or "tor-test". Every change is sent to the window, so
+// work that starts on its own (launch checks, auto checks, the Tor test) is
+// visible and the person is never told "busy" without seeing why.
+const busyInboxes = (() => {
+  const m = new Map();
+  const send = () => {
+    if (win && !win.isDestroyed()) win.webContents.send("busy:changed", { inboxes: Object.fromEntries(m), tor: torOn(cfg.app) });
+  };
+  return {
+    has: (id) => m.has(id),
+    add: (id, why) => {
+      m.set(id, why || "check");
+      send();
+    },
+    delete: (id) => {
+      m.delete(id);
+      send();
+    },
+    get size() {
+      return m.size;
+    },
+    snapshot: () => ({ inboxes: Object.fromEntries(m), tor: torOn(cfg.app) }),
+  };
+})();
 const picked = new Map(); // token -> path, for files picked in a dialog
 
 // ---------- state ----------
@@ -534,13 +558,19 @@ function reportRoute(route, result) {
   sendTor();
 }
 
-function guardInbox(fn) {
+function guardInbox(fn, why) {
   return async (inboxId, ...rest) => {
     if (isClosed()) return LOCKED;
     const ib = findInbox(String(inboxId));
     if (!ib) return { ok: false, error: { title: "This inbox no longer exists.", detail: "", raw: "" } };
-    if (busyInboxes.has(ib.id)) return { ok: false, error: { title: "This inbox is busy.", detail: "Wait for the current check to finish.", raw: "" } };
-    busyInboxes.add(ib.id);
+    // A check waits its turn (up to 3 minutes) behind other work on the same
+    // inbox, such as the Tor test at launch, instead of failing with "busy".
+    if (why === "check") {
+      const until = Date.now() + 180000;
+      while (busyInboxes.has(ib.id) && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+    }
+    if (busyInboxes.has(ib.id)) return { ok: false, busy: true, error: { title: "This inbox is busy.", detail: "Wait for the current check to finish.", raw: "" } };
+    busyInboxes.add(ib.id, why);
     try {
       return await fn(ib, ...rest);
     } catch (err) {
@@ -631,7 +661,7 @@ async function testTor(inboxId) {
     sendTor();
     return torState();
   }
-  busyInboxes.add(ib.id);
+  busyInboxes.add(ib.id, "tor-test");
   try {
     reportRoute(routed.route, await inbox.listWaiting(store, routed.app, ib));
   } finally {
@@ -824,6 +854,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("tor:state", () => torState());
+  ipcMain.handle("busy:get", () => busyInboxes.snapshot());
   ipcMain.handle("tor:set", (_e, on) => setTor(Boolean(on)));
   ipcMain.handle("app:openTorDownload", () => shell.openExternal("https://www.torproject.org/download/"));
   ipcMain.handle("tor:check", open((_e, inboxId) => testTor(inboxId ? String(inboxId) : null), null));
@@ -1016,7 +1047,7 @@ function registerIpc() {
       if (routed.route && routed.route.tor) reportRoute(routed.route, { ok: h.addresses.some((a) => a.ok) });
       healthTrouble.set(ib.id, { at: h.checkedAt, problem: h.problem });
       return { ok: true, health: h, lastCheck: lastChecks.get(ib.id) || null, rows: inboxRows() };
-    })(inboxId),
+    }, "health")(inboxId),
   );
 
   // ---------- envelope inspector (spec 14) ----------
@@ -1172,7 +1203,7 @@ function registerIpc() {
       }
       const results = [];
       for (const id of ids) {
-        const r = await guardInbox((ib) => inbox.checkInbox(store, routed.app, asChecked(ib)))(id);
+        const r = await guardInbox((ib) => inbox.checkInbox(store, routed.app, asChecked(ib)), "check")(id);
         reportRoute(routed.route, r);
         lastChecks.set(id, { at: new Date().toISOString(), ok: Boolean(r.ok), added: (r.added || []).length, error: r.ok ? "" : (r.error && r.error.title) || "" });
         results.push({ inboxId: id, name: (findInbox(id) || {}).name || "", ...r });
@@ -1192,7 +1223,7 @@ function registerIpc() {
       const r = await inbox.listWaiting(store, routed.app, ib);
       reportRoute(routed.route, r);
       return r;
-    })(inboxId),
+    }, "list")(inboxId),
   );
 
   ipcMain.handle("messages:reply", (_e, inboxId, id, text, tokens) =>
@@ -1205,7 +1236,7 @@ function registerIpc() {
       reportRoute(routed.route, r);
       invalidate();
       return r;
-    })(inboxId),
+    }, "reply")(inboxId),
   );
 
   // Burn after reading (spec 08).
@@ -1218,7 +1249,7 @@ function registerIpc() {
       invalidate();
       updateBadge();
       return { ...r, rows: inboxRows() };
-    })(inboxId),
+    }, "burn")(inboxId),
   );
 
   ipcMain.handle("files:image", open((_e, inboxId, id, part) => store.imageDataUrl(String(inboxId), String(id), Number(part)), null));

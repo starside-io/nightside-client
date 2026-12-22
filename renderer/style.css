@@ -2528,3 +2528,20 @@ dl.facts.compact {
   gap: 2px 18px;
   font-size: 17px;
 }
+
+/* An inbox doing network work: a small spinner after its name. */
+.inbox-row.working::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid rgba(122, 226, 207, 0.25);
+  border-top-color: var(--mint);
+  animation: spin 0.8s linear infinite;
+}
+
+#check:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}

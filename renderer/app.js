@@ -125,9 +125,42 @@ function busy(on) {
 // The satellite talks to the planet while the drop is being asked, also for
 // background checks that do not lock the buttons. A short flash when news landed.
 let signals = 0;
+let working = { inboxes: {}, tor: false }; // what the main process is doing, per inbox
 function signal(on) {
   signals = Math.max(0, signals + (on ? 1 : -1));
-  document.body.classList.toggle("signalling", signals > 0);
+  document.body.classList.toggle("signalling", signals > 0 || Object.keys(working.inboxes).length > 0);
+}
+
+/** What an inbox is doing, in words, for the status line. */
+function workText(id, why, tor) {
+  const name = inboxName(id) || "the drop";
+  const via = tor ? " through Tor" : "";
+  return {
+    check: `Checking ${name}${via}...`,
+    list: `Asking ${name}${via} what it holds...`,
+    reply: `Sending the reply${via}...`,
+    health: `Checking the health of ${name}${via}...`,
+    burn: `Burning the message...`,
+    "tor-test": "Testing the Tor connection...",
+  }[why] || `Working on ${name}...`;
+}
+
+let workStatus = "";
+/** Shows work that started anywhere (launch, timers, Tor test) and blocks a second click. */
+function paintBusy(b) {
+  working = b && b.inboxes ? b : { inboxes: {}, tor: false };
+  const ids = Object.keys(working.inboxes);
+  document.body.classList.toggle("signalling", signals > 0 || ids.length > 0);
+  const text = ids.length ? workText(ids[0], working.inboxes[ids[0]], working.tor) + (ids.length > 1 ? ` (and ${ids.length - 1} more)` : "") : "";
+  if (text) setStatus(text);
+  else if ($("status").textContent === workStatus) setStatus("");
+  workStatus = text;
+  const target = scope && scope.inboxId ? [scope.inboxId] : (st && st.inboxes ? st.inboxes.map((i) => i.id) : []);
+  const blocked = target.length > 0 && target.every((id) => working.inboxes[id]);
+  const manual = document.body.classList.contains("busy");
+  $("check").disabled = blocked || manual;
+  $("check").textContent = blocked || (manual && ids.some((id) => working.inboxes[id] === "check")) ? "Checking..." : "Check for messages";
+  for (const row of document.querySelectorAll(".inbox-row[data-id]")) row.classList.toggle("working", Boolean(working.inboxes[row.dataset.id]));
 }
 function arrived() {
   document.body.classList.remove("arrived");
@@ -197,6 +230,8 @@ function renderRows() {
     const b = el("button", `inbox-row ${cls || ""}`);
     b.type = "button";
     b.setAttribute("aria-current", String(scope.inboxId === id));
+    if (id) b.dataset.id = id;
+    b.classList.toggle("working", Boolean(id && working.inboxes[id]));
     b.append(el("span", "inbox-name", name));
     // A small dot when the last check or health run found something wrong (spec 13).
     if (trouble) {
@@ -547,7 +582,9 @@ function closeLightbox() {
 
 function summarize(results) {
   const added = results.reduce((n, r) => n + (r.added ? r.added.length : 0), 0);
-  const failed = results.filter((r) => !r.ok);
+  // An inbox still busy after waiting is not an error to shout about: the
+  // status line already says what it is doing.
+  const failed = results.filter((r) => !r.ok && !r.busy);
   if (failed.length) {
     const f = failed[0];
     showError({
@@ -583,6 +620,7 @@ async function check(inboxId, quiet) {
       btn.disabled = false;
       busy(false);
     }
+    paintBusy(working);
   }
 }
 
@@ -2376,6 +2414,8 @@ api.onMenu(async (action) => {
   else if (action === "inspect-message" && !$("view-inbox").hidden) inspectMessage();
 });
 api.onTor(paintTor);
+api.onBusy(paintBusy);
+api.busyState().then(paintBusy);
 api.onAppError((e) => {
   if (!$("view-settings").hidden) {
     $("net-error").textContent = e.title;
