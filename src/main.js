@@ -2226,6 +2226,9 @@ function registerIpc() {
     },
     mode: () => mode,
   });
+
+  // ---------- new drop wizard (spec 20), all in newdrop.js ----------
+  require("./newdrop").register({ ipcMain, run: cli.run, shell, describeKey, docsUrl: DOCS_URL, platform });
 }
 
 app.whenReady().then(async () => {

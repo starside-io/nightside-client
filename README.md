@@ -18,6 +18,14 @@ the drop address, choose the key file, and the app checks that the drop answers 
 the key owns it before saving anything. More inboxes can be added the same way, from the
 sidebar or Settings.
 
+**New drop** (on the welcome screen, in Settings, Inboxes, or from the add inbox wizard) makes a
+drop from scratch in seven steps: name it, make its key (with the fingerprint and a strong backup
+warning), pick a kind (Contact form, Tip line, File drop or Custom) and its web address, sign its
+address card (the descriptor), optionally make the DNS record of a name address, read what the
+server must serve, and add it as an inbox with a health check. Files go in `~/.nightside/<name>/`
+(`key.cbor` and `descriptor.cbor`, both written by the command line; nothing is ever overwritten).
+The app does not deploy anything. `NIGHTSIDE_CLIENT_DROPS=DIR` uses another base folder.
+
 **Check for messages** fetches and opens every new message of the selected inbox, or of
 every inbox one after another, and stores them on this Mac.
 
