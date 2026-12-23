@@ -215,10 +215,13 @@ RAM disk, so keep BitLocker (Device encryption) on. Settings live in
 
 ## Releases
 
-Pushing a tag `v<version>` that matches `package.json` runs `.github/workflows/release.yml`:
-tests, the two macOS DMGs and the two Windows zips, `SHA256SUMS`, build attestations for every
-file, then a GitHub release. Run by hand from the Actions tab, it builds and attests without
-publishing.
+`main` only changes through pull requests, and a pull request merges once the `tests` check
+passes. Every merge into `main` runs `.github/workflows/release.yml`. When the version in
+`package.json` has no release yet, it builds the two macOS DMGs and the two Windows zips, writes
+`SHA256SUMS`, attests every file, checks the files against both, and publishes release
+`v<version>`, which creates the tag. So a release is a pull request that bumps the version.
+Other merges run the tests only. Run by hand from the Actions tab, the workflow builds and attests
+without publishing.
 
 ## License
 
