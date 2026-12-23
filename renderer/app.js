@@ -3456,6 +3456,7 @@ async function start() {
   api.sentAutoCheck().then(() => loadSent());
 }
 
+window.CardArt.decorate();
 start();
 
 // Tell the main process the app is in use, for the idle lock (spec 06).

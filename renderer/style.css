@@ -2755,3 +2755,120 @@ ul.sent-files li {
 .ok-line.unsure {
   color: #ffd29a;
 }
+
+/* ---------- polish ---------- */
+
+/* Help text under a field, a row of chips or buttons gets room to breathe. */
+input + .hint,
+textarea + .hint,
+select + .hint,
+.chips + .hint,
+.suggest + .hint,
+.row + .hint,
+.input-row + .hint {
+  margin-top: 8px;
+}
+
+/* One clean focus ring on fields instead of a border and an outline. */
+input[type="text"]:focus-visible,
+input[type="password"]:focus-visible,
+input[type="number"]:focus-visible,
+input[type="search"]:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(122, 226, 207, 0.22);
+}
+
+button {
+  white-space: nowrap;
+}
+
+.item-preview {
+  display: block;
+}
+
+/* Step bar: labels stay on one line. */
+.steps li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Choice cards with a drawing. */
+.cc-art {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  color: var(--mint);
+  opacity: 0.85;
+  transition: opacity 0.15s, transform 0.2s var(--ease);
+}
+
+.cc-art .af {
+  fill: var(--butter);
+  stroke: none;
+}
+
+.cc-art .as {
+  stroke: var(--butter);
+}
+
+.cc-art .ak {
+  stroke: var(--bg);
+  stroke-width: 1.8;
+}
+
+.choice-card.with-art {
+  position: relative;
+  align-items: center;
+  gap: 14px;
+}
+
+.choice-card.with-art input {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  margin: 0;
+}
+
+.choice-card.with-art > span {
+  padding-right: 18px;
+}
+
+.choice-card.with-art:hover .cc-art,
+.choice-card.with-art:has(input:checked) .cc-art {
+  opacity: 1;
+  transform: translateY(-1px);
+}
+
+.choice-cards.art-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
+.choice-cards.art-grid .choice-card.with-art {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 18px 18px 16px;
+  gap: 12px;
+}
+
+.choice-cards.art-grid .cc-art {
+  width: 52px;
+  height: 52px;
+}
+
+/* Long folder paths read as paths, not as broken sentences. */
+.path,
+#nd-key-folder,
+#nd-signed-folder {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+#nd-key-folder,
+#nd-signed-folder {
+  display: block;
+  margin-top: 4px;
+}

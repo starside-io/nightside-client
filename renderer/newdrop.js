@@ -14,7 +14,7 @@
     ["key", "Key"],
     ["where", "Kind"],
     ["sign", "Sign"],
-    ["dns", "Name address"],
+    ["dns", "Address"],
     ["host", "Host"],
     ["inbox", "Inbox"],
   ];
@@ -191,6 +191,7 @@
     box.replaceChildren();
     for (const p of data.presets) {
       const label = el("label", "choice-card");
+      label.dataset.art = p.id;
       const input = el("input");
       input.type = "radio";
       input.name = "nd-preset";
@@ -200,6 +201,7 @@
       label.append(input, text);
       box.append(label);
     }
+    window.CardArt.decorate(box);
     const cc = data.customChoices;
     const prof = $("nd-custom-profiles");
     prof.replaceChildren();

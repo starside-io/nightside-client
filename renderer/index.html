@@ -82,8 +82,8 @@
         <fieldset class="keep-choice">
           <legend>Keep messages on this Mac?</legend>
           <div class="choice-cards">
-            <label class="choice-card"><input type="radio" name="welcome-keep" value="keep" checked /><span><b>Keep</b><small>Messages are stored on this Mac, so you can read them again any time.</small></span></label>
-            <label class="choice-card"><input type="radio" name="welcome-keep" value="notrace" /><span><b>No trace</b><small>Messages are read from memory and nothing is stored. They stay on the drop until it deletes them.</small></span></label>
+            <label class="choice-card" data-art="keep"><input type="radio" name="welcome-keep" value="keep" checked /><span><b>Keep</b><small>Messages are stored on this Mac, so you can read them again any time.</small></span></label>
+            <label class="choice-card" data-art="notrace"><input type="radio" name="welcome-keep" value="notrace" /><span><b>No trace</b><small>Messages are read from memory and nothing is stored. They stay on the drop until it deletes them.</small></span></label>
           </div>
           <p class="hint">You can change this later in Settings, Privacy.</p>
         </fieldset>
@@ -131,8 +131,8 @@
           <h2 tabindex="-1">Where do messages arrive?</h2>
           <p class="lead">Most people use a drop on the web. A shared folder is for messages carried on a USB stick or a synced folder.</p>
           <div class="choice-cards">
-            <label class="choice-card"><input type="radio" name="wiz-source" value="drop" checked /><span><b>A drop on the web</b><small>An address someone gave you</small></span></label>
-            <label class="choice-card"><input type="radio" name="wiz-source" value="folder" /><span><b>A shared folder</b><small>Sealed files dropped into a folder</small></span></label>
+            <label class="choice-card" data-art="web"><input type="radio" name="wiz-source" value="drop" checked /><span><b>A drop on the web</b><small>An address someone gave you</small></span></label>
+            <label class="choice-card" data-art="folder"><input type="radio" name="wiz-source" value="folder" /><span><b>A shared folder</b><small>Sealed files dropped into a folder</small></span></label>
           </div>
           <div id="wiz-drop-row">
             <label class="field-label" for="wiz-address">Drop address</label>
@@ -320,7 +320,7 @@
         <section class="nd-step" data-step="where" hidden>
           <h2 tabindex="-1">What kind of drop, and where it will live</h2>
           <p class="lead">Pick what the drop is for. It sets what people can send and how long the drop keeps it. You can make another drop later for something else.</p>
-          <div class="choice-cards stack" id="nd-presets"></div>
+          <div class="choice-cards art-grid" id="nd-presets"></div>
           <div id="nd-custom" class="card soft" hidden>
             <h3>Custom settings</h3>
             <p class="hint">What the drop takes. Each kind has its own rules for answers and keeping.</p>
@@ -1002,8 +1002,8 @@
 
           <h3 class="sub">Keep messages on this Mac?</h3>
           <div class="choice-cards" id="priv-keep">
-            <label class="choice-card"><input type="radio" name="priv-keep" value="keep" /><span><b>Keep</b><small>Messages are stored on this Mac.</small></span></label>
-            <label class="choice-card"><input type="radio" name="priv-keep" value="notrace" /><span><b>No trace</b><small>Read from memory, nothing stored. Check fetches the messages again each session.</small></span></label>
+            <label class="choice-card" data-art="keep"><input type="radio" name="priv-keep" value="keep" /><span><b>Keep</b><small>Messages are stored on this Mac.</small></span></label>
+            <label class="choice-card" data-art="notrace"><input type="radio" name="priv-keep" value="notrace" /><span><b>No trace</b><small>Read from memory, nothing stored. Check fetches the messages again each session.</small></span></label>
           </div>
           <p id="priv-option-note" class="hint" hidden>This session started in no-trace mode because Option was held when the app opened. Your setting is not changed.</p>
           <div id="priv-notrace-notes" class="card soft" hidden>
@@ -1115,6 +1115,7 @@
 
     <script src="printmark.js"></script>
     <script src="qr.js"></script>
+    <script src="cardart.js"></script>
     <script src="app.js"></script>
     <script src="qr-view.js"></script>
     <script src="newdrop.js"></script>
