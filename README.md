@@ -1,11 +1,45 @@
 # Nightside Client
 
-A small macOS desktop app to read the inbox of a Nightside drop and reply to messages.
+A small desktop app for macOS and Windows to read the inbox of a Nightside drop and reply to messages.
 It shells out to the Nightside command line (`@starside-io/nightside-cli` 1.1.0, installed
 as a dependency) from the Electron main process. The key file is never read by the app:
 only its path is passed to the command line.
 
-## Run
+## Download
+
+Each [release](https://github.com/starside-io/nightside-client/releases) has:
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon (M1 and later) | `Nightside-macos-arm64.dmg` |
+| macOS, Intel | `Nightside-macos-x64.dmg` |
+| Windows, most PCs | `Nightside-windows-x64.zip` |
+| Windows on ARM | `Nightside-windows-arm64.zip` |
+
+The builds are not signed with a paid Apple or Microsoft certificate, so your system asks
+before the first launch.
+
+- **macOS:** open the DMG and drag Nightside to Applications. The first time, macOS refuses to
+  open it. Go to System Settings, Privacy & Security, and click "Open Anyway" next to the
+  Nightside line. If macOS says the app "is damaged", run
+  `xattr -dr com.apple.quarantine /Applications/Nightside.app` in Terminal once.
+- **Windows:** unzip the folder anywhere and run `Nightside.exe`. SmartScreen asks once:
+  click "More info", then "Run anyway".
+
+**Check a download first.** Every file is listed in `SHA256SUMS` and has a GitHub build
+attestation, which proves it was built by this repository's release workflow from the tagged
+source:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify Nightside-macos-arm64.dmg --repo starside-io/nightside-client
+```
+
+**Rather not run an unsigned app?** Everything the app does, the Nightside command line does
+too. Install it with Homebrew, npm or cargo:
+[starside-io/nightside](https://github.com/starside-io/nightside#install).
+
+## Run from source
 
 ```sh
 npm install
@@ -155,7 +189,8 @@ without TLS. Never point a test setup at the real drop.
 ## Building the app
 
 `npm run build:app` packages the app and installs it as `~/Applications/Nightside.app`,
-replacing the previous build. Git runs it after every commit through
+replacing the previous build. `scripts/build-app.sh arm64 --dmg` (or `x64`) writes
+`dist/Nightside-macos-<arch>.dmg` instead. Git runs it after every commit through
 `.githooks/post-commit` (set up with `git config core.hooksPath .githooks`), in the
 background, with a notification when it is done and the log in `dist/build.log`.
 
@@ -177,6 +212,13 @@ in the default app; the unread count is a dot over the taskbar button; and, for 
 the encrypted store, messages pass through a private temporary folder for a moment instead of a
 RAM disk, so keep BitLocker (Device encryption) on. Settings live in
 `%USERPROFILE%\.nightside\client\config.json` and messages in `%APPDATA%\Nightside Client`.
+
+## Releases
+
+Pushing a tag `v<version>` that matches `package.json` runs `.github/workflows/release.yml`:
+tests, the two macOS DMGs and the two Windows zips, `SHA256SUMS`, build attestations for every
+file, then a GitHub release. Run by hand from the Actions tab, it builds and attests without
+publishing.
 
 ## License
 
