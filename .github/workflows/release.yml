@@ -231,6 +231,14 @@ jobs:
           EOF
           flag=--latest
           [ "$PRERELEASE" = "true" ] && flag=--prerelease
+          # A tag pushed by hand on another commit would be used as it is,
+          # so refuse instead. Tags cannot be moved or deleted (ruleset).
+          if sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null); then
+            if [ "$sha" != "$GITHUB_SHA" ]; then
+              echo "::error::tag $TAG already exists on $sha, not on $GITHUB_SHA; bump the version"
+              exit 1
+            fi
+          fi
           # Creates the tag on the merged commit.
           gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "Nightside $TAG" \
             --notes-file notes.md "$flag"
